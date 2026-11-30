@@ -1,0 +1,47 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "seatmux"
+version = "0.1.0"
+description = "Official agent CLI accounts, quota routing, and headless execution"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["agent-client-protocol==1.1.0"]
+
+[project.optional-dependencies]
+web = ["fastapi>=0.119,<1", "uvicorn>=0.35,<1"]
+
+[project.urls]
+Homepage = "https://github.com/zhouguuyuan/SeatMux"
+Repository = "https://github.com/zhouguuyuan/SeatMux"
+Issues = "https://github.com/zhouguuyuan/SeatMux/issues"
+
+[project.scripts]
+seatmux = "seatmux.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "pytest-asyncio>=0.25,<2", "ruff>=0.12,<1", "httpx>=0.28,<1", "playwright>=1.55,<2"]
+
+[tool.hatch.build]
+exclude = ["**/__pycache__/**", "**/*.pyc"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/seatmux"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/seatmux", "tests", "docs", ".github", ".gitignore", "README.md", "LICENSE", "pyproject.toml", "uv.lock", "seatmux.sh"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]

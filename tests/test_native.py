@@ -1,0 +1,131 @@
+import json
+from dataclasses import replace
+
+import pytest
+
+from seatmux.adapters.native import execute_native, parse_native_output, parse_quota, query_quota
+from seatmux.adapters.registry import get_agent, validate_account
+from seatmux.models import Account, RunRequest, SeatMuxError
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent", ["claude", "codex", "antigravity"])
+async def test_native_real_subprocess(agent, fake_agent, tmp_path):
+    account = Account("one", agent, executable=fake_agent, mode="current")
+    prompt = "literal; touch SHOULD_NOT_EXIST\n多行任务"
+    result = await execute_native(
+        get_agent(agent), account, RunRequest(agent, prompt, cwd=str(tmp_path))
+    )
+    assert result.status == "success"
+    assert result.response == prompt
+    assert result.session_id == "test-session"
+    assert result.native_exit_code == 0
+    assert result.usage["input_tokens"] == 12
+    assert not (tmp_path / "SHOULD_NOT_EXIST").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "prompt,code",
+    [
+        ("FAIL_NATIVE", "native_error"),
+        ("BAD_JSON", "invalid_output"),
+        ("SOFT_ERROR", "native_error"),
+    ],
+)
+async def test_native_errors_not_faked_success(prompt, code, fake_agent, tmp_path):
+    account = Account("one", "antigravity", executable=fake_agent, mode="current")
+    result = await execute_native(
+        get_agent("antigravity"), account, RunRequest("antigravity", prompt, cwd=str(tmp_path))
+    )
+    assert result.status == "error"
+    assert result.error["code"] == code
+    if prompt == "FAIL_NATIVE":
+        assert result.native_exit_code == 23
+
+
+def test_exit_zero_without_final_is_not_success():
+    assert parse_native_output("codex", '{"type":"thread.started"}', "one", None).status == "error"
+    payload = json.dumps({"type": "result", "result": "partial", "permission_denials": ["write"]})
+    assert parse_native_output("claude", payload, "one", None).status == "permission_required"
+
+
+@pytest.mark.parametrize(
+    "agent,payload",
+    [
+        ("codex", {"type": "item.completed", "item": None}),
+        ("codex", {"type": "item.completed", "item": {"type": "agent_message", "text": []}}),
+        ("antigravity", {"status": []}),
+        ("codex", {"type": []}),
+    ],
+)
+def test_valid_json_with_unknown_structure_is_not_a_traceback(agent, payload):
+    result = parse_native_output(agent, json.dumps(payload), "one", None)
+    assert result.status == "error"
+    assert result.error is not None
+
+
+def test_quota_model_group_and_expiration(quota_payload):
+    snapshot = parse_quota(quota_payload(), "one", "gemini")
+    assert snapshot.available()
+    assert snapshot.headroom == 0.6
+    assert parse_quota(quota_payload(), "one", "3p").headroom == 0.2
+    assert not parse_quota('{"usage":{"input_tokens":100}}', "one", "gemini").available()
+    assert not parse_quota(quota_payload(gemini=(True, 0.7)), "one", "gemini").available()
+    assert not parse_quota(quota_payload(gemini=(float("nan"), 0.7)), "one", "gemini").available()
+
+
+def test_actual_agy_1520_nested_bucket_shape():
+    groups = [
+        {
+            "name": "Gemini Models",
+            "description": "display only",
+            "buckets": [
+                {
+                    "id": "gemini-weekly",
+                    "remaining_fraction": 0.8,
+                    "reset_time": "2099-01-01T00:00:00Z",
+                },
+                {
+                    "id": "gemini-5h",
+                    "remaining_fraction": 0.4,
+                    "reset_time": "2099-01-01T00:00:00Z",
+                },
+            ],
+        }
+    ]
+    payload = json.dumps(
+        {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": groups}}}
+    )
+    snapshot = parse_quota(payload, "one", "gemini")
+    assert snapshot.available() and snapshot.headroom == 0.4
+
+
+@pytest.mark.asyncio
+async def test_quota_uses_cli_only(fake_agent, tmp_path):
+    account = Account("one", "antigravity", executable=fake_agent, mode="current")
+    snapshot = await query_quota(get_agent("antigravity"), account, "gemini", str(tmp_path))
+    assert snapshot.available() and snapshot.headroom == 0.7
+
+
+def test_agy_print_cannot_consume_following_options(fake_agent):
+    from seatmux.adapters.native import native_command
+
+    account = Account("one", "antigravity", executable=fake_agent, mode="current")
+    prompt = "--output-format this is task text"
+    argv, stdin = native_command(
+        get_agent("antigravity"), account, RunRequest("antigravity", prompt)
+    )
+    assert "--print=" + prompt in argv
+    assert "--print" not in argv
+    assert stdin is None
+
+
+def test_no_false_credential_isolation(tmp_path):
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    account = Account("managed", "antigravity", str(profile))
+    with pytest.raises(SeatMuxError) as error:
+        validate_account(get_agent("antigravity"), account)
+    assert error.value.code == "auth_isolation_unavailable"
+    validate_account(get_agent("antigravity"), replace(account, mode="current"))

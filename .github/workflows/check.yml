@@ -1,0 +1,43 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Inspect runner resources
+        run: |
+          lscpu
+          free -m
+          uptime
+          df -h .
+          ps -eo pid,comm,%cpu,rss --sort=-rss | python3 -c 'import sys; print("".join(sys.stdin.readlines()[:12]), end="")'
+      - name: Install locked dependencies
+        run: uv sync --frozen --extra web --python 3.14
+      - name: Lint and launcher syntax
+        run: |
+          uv run --no-sync ruff check src tests
+          bash -n seatmux.sh
+          node --check src/seatmux/static/app.js
+      - name: Store and local management API
+        run: uv run --no-sync pytest -q tests/test_history.py tests/test_store.py tests/test_web.py
+      - name: Dynamic accounts and CLI
+        run: uv run --no-sync pytest -q tests/test_dynamic_accounts.py tests/test_cli.py
+      - name: Inspect resources after tests
+        if: always()
+        run: |
+          free -m
+          uptime
+          ps -eo pid,comm,%cpu,rss --sort=-rss | python3 -c 'import sys; print("".join(sys.stdin.readlines()[:12]), end="")'

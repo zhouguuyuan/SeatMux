@@ -1,0 +1,320 @@
+"""managed Antigravity账号的bubblewrap隔离。
+
+只向官方二进制提供所选profile；不读取认证内容、不安装或执行登录。
+"""
+
+from __future__ import annotations
+
+import os
+import pwd
+import shutil
+import stat
+import sys
+from pathlib import Path
+
+from seatmux.models import Account, SeatMuxError
+
+_BWRAP = "bwrap"
+_NAMESPACE_BINARY = "/opt/seatmux/agy"
+_PATH_ENV_NAMES = {"LANG", "TZ", "TERM", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"}
+
+
+def available() -> bool:
+    """仅检测Linux/bwrap是否存在；namespace实际可用性须由启动结果证明。"""
+
+    return sys.platform.startswith("linux") and shutil.which(_BWRAP) is not None
+
+
+def _error(code: str, message: str) -> SeatMuxError:
+    return SeatMuxError(code, message)
+
+
+def _absolute(value: str | Path, label: str) -> Path:
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        raise _error("invalid_path", f"{label}必须是绝对路径")
+    return path
+
+
+def _canonical(value: str | Path, label: str, *, strict: bool) -> Path:
+    path = _absolute(value, label)
+    try:
+        return path.resolve(strict=strict)
+    except OSError as exc:
+        raise _error("invalid_path", f"无法解析{label}：{exc}") from exc
+
+
+def _has_symlink_component(path: Path) -> bool:
+    current = Path(path.anchor)
+    for part in path.parts[1:]:
+        current /= part
+        try:
+            if current.is_symlink():
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _passwd_home() -> Path:
+    try:
+        return Path(pwd.getpwuid(os.getuid()).pw_dir).resolve(strict=True)
+    except (KeyError, OSError) as exc:
+        raise _error("home_unavailable", "无法从passwd确定当前用户HOME") from exc
+
+
+def _dangerous_path(path: Path, home: Path) -> bool:
+    if path == Path("/") or path == home or home.is_relative_to(path):
+        return True
+    # 原生CLI常见认证/keyring目录及其父子目录均不得作为工作区或状态根。
+    credential_roots = (
+        home / ".gemini",
+        home / ".config",
+        home / ".claude",
+        home / ".codex",
+        home / ".local/share/keyrings",
+        home / ".local/share/antigravity",
+        home / ".local/share/antigravity-cli",
+        home / ".cache",
+        home / ".aws",
+        home / ".ssh",
+    )
+    # 保护真实凭证目录，不把整个.local当凭证：默认seatmux状态就在其中。
+    return any(_overlap(path, root.resolve(strict=False)) for root in credential_roots)
+
+
+def _overlap(left: Path, right: Path) -> bool:
+    return left == right or left.is_relative_to(right) or right.is_relative_to(left)
+
+
+def _protected(protected_paths: tuple[str | Path, ...]) -> list[Path]:
+    result = []
+    for value in protected_paths:
+        result.append(_canonical(value, "protected path", strict=False))
+    return result
+
+
+def _validate_profile_shape(account: Account, state_home: str | Path) -> tuple[Path, Path]:
+    if account.agent != "antigravity" or account.mode != "managed":
+        raise _error("auth_isolation_unavailable", "agy隔离只支持managed antigravity账号")
+    if not account.name or Path(account.name).name != account.name or account.name in {".", ".."}:
+        raise _error("invalid_account_name", "账号名不能作为profile目录名")
+
+    if state_home is None:
+        raise _error("auth_isolation_unavailable", "缺少SeatMux状态边界，不会回退默认会话")
+    raw_state = _absolute(state_home, "state_home")
+    if _has_symlink_component(raw_state):
+        raise _error("unsafe_path", "state_home包含符号链接，拒绝可能的路径逃逸")
+    state = _canonical(raw_state, "state_home", strict=False)
+    home = _passwd_home()
+    if _dangerous_path(state, home):
+        raise _error("unsafe_path", "state_home是HOME、HOME祖先或默认凭证目录")
+
+    profile = state / "profiles" / account.name
+    if _has_symlink_component(profile):
+        raise _error("unsafe_path", "profile包含符号链接，拒绝可能的路径逃逸")
+    if account.profile is not None:
+        configured = _canonical(account.profile, "account.profile", strict=False)
+        if configured != profile:
+            raise _error(
+                "invalid_profile", "managed agy profile必须正好是state_home/profiles/account.name"
+            )
+    if _dangerous_path(profile, home):
+        raise _error("unsafe_path", "profile是HOME或默认凭证目录")
+    return state, profile
+
+
+def validate_profile(
+    account: Account,
+    state_home: str | Path,
+    *,
+    create: bool = False,
+    protected_paths: tuple[str | Path, ...] = (),
+) -> Path:
+    """校验账号唯一的规范profile路径，仅在明确指定时创建目录。"""
+
+    state, profile = _validate_profile_shape(account, state_home)
+    protected = _protected(protected_paths)
+    if protected.count(profile) > 1:
+        raise _error("profile_overlap", "同一个profile被多个账号登记")
+    for other in protected:
+        # 状态根可以是profile的祖先；注册列表中的本账号路径本身也允许。
+        if other == profile:
+            continue
+        if other == state and profile.is_relative_to(state):
+            continue
+        if _overlap(profile, other):
+            raise _error("profile_overlap", "profile与其它注册profile重叠")
+
+    if _has_symlink_component(state) or _has_symlink_component(profile):
+        raise _error("unsafe_path", "profile路径包含符号链接，拒绝可能的路径逃逸")
+    try:
+        state_exists = state.exists()
+        profiles_dir = state / "profiles"
+        if state.exists() and not state.is_dir():
+            raise _error("invalid_state_home", "state_home不是目录")
+        if profiles_dir.exists() and not profiles_dir.is_dir():
+            raise _error("invalid_state_home", "state_home/profiles不是目录")
+        if profile.exists():
+            if profile.is_symlink():
+                raise _error("unsafe_path", "profile不能是符号链接")
+            if not profile.is_dir():
+                raise _error("invalid_profile", "profile不是目录")
+        elif not create:
+            raise _error("profile_missing", "profile目录不存在；请先创建账号隔离profile")
+        else:
+            # 创建前先完成校验；只chmod专属叶目录，不修改已有共享父目录的权限。
+            state.mkdir(parents=True, mode=0o700, exist_ok=True)
+            profiles_dir.mkdir(mode=0o700, exist_ok=True)
+            if _has_symlink_component(state) or _has_symlink_component(profile):
+                raise _error("unsafe_path", "创建过程中发现符号链接，拒绝可能的路径逃逸")
+            profile.mkdir(mode=0o700, exist_ok=True)
+        if profile.stat().st_uid != os.getuid():
+            raise _error("unsafe_profile_permissions", "profile不属于当前用户")
+        if create:
+            os.chmod(profile, stat.S_IRWXU)
+        if stat.S_IMODE(profile.stat().st_mode) != 0o700:
+            raise _error("unsafe_profile_permissions", "profile目录必须为0700；请修复权限后重试")
+        if not state_exists and not state.exists():
+            raise _error("invalid_state_home", "无法创建state_home")
+    except SeatMuxError:
+        raise
+    except OSError as exc:
+        raise _error("profile_create_failed", f"无法准备profile目录：{exc}") from exc
+    return profile
+
+
+def _safe_workspace(
+    workspace: str | Path,
+    *,
+    state_home: Path,
+    profile: Path,
+    protected_paths: tuple[str | Path, ...],
+) -> Path:
+    raw = _absolute(workspace, "workspace")
+    if _has_symlink_component(raw):
+        raise _error("unsafe_workspace", "workspace包含符号链接，拒绝路径逃逸")
+    path = _canonical(raw, "workspace", strict=True)
+    # 工作区不能覆盖私有proc/runtime/dev或官方二进制挂载点。
+    reserved = ("/proc", "/run", "/dev", "/sys", "/etc", "/opt/seatmux")
+    if any(_overlap(path, Path(root)) for root in reserved) or path in {
+        Path("/tmp"),
+        Path("/var"),
+        Path("/var/tmp"),
+        Path("/usr"),
+        Path("/root"),
+    }:
+        raise _error("unsafe_workspace", "workspace不能暴露宿主运行目录或覆盖隔离挂载点")
+    if not path.is_dir() or _dangerous_path(path, _passwd_home()):
+        raise _error("unsafe_workspace", "workspace不是安全的已存在目录")
+    all_protected = [state_home, profile, *_protected(protected_paths)]
+    if any(_overlap(path, other) for other in all_protected):
+        raise _error("workspace_overlap", "workspace不能与state/profile或其它保护路径重叠")
+    return path
+
+
+def _filtered_environment() -> dict[str, str]:
+    env: dict[str, str] = {}
+    for name, value in os.environ.items():
+        upper = name.upper()
+        if (upper in _PATH_ENV_NAMES or upper.startswith("LC_")) and (
+            name == upper or name == name.lower()
+        ):
+            env[name] = value
+    # 只继承用户明确配置的正常出口；不能把开发机代理端口写成部署默认值。
+    return env
+
+
+def prepare_agy_launch(
+    account: Account,
+    argv: list[str],
+    *,
+    state_home: str | Path,
+    workspace: str | Path | None = None,
+    protected_paths: tuple[str | Path, ...] = (),
+) -> tuple[list[str], dict[str, str], str]:
+    """生成隔离argv/env及宿主启动cwd；namespace内工作目录由bwrap设置。"""
+
+    if not available():
+        raise _error("sandbox_unavailable", "未找到bwrap；不会回退到未隔离的agy启动")
+    if account.allowed_env:
+        raise _error("allowed_env_unsupported", "隔离agy不接受allowed_env，避免默默继承认证秘密")
+    if not argv or not argv[0]:
+        raise _error("invalid_argv", "agy启动参数缺少已解析的官方二进制")
+    profile = validate_profile(account, state_home, protected_paths=protected_paths)
+    try:
+        executable = Path(argv[0]).resolve(strict=True)
+    except OSError as exc:
+        raise _error("invalid_executable", f"官方agy二进制不可用：{exc}") from exc
+    if not executable.is_file():
+        raise _error("invalid_executable", "argv[0]不是官方agy文件")
+
+    home = _passwd_home()
+    namespace_workspace = None
+    if workspace is not None:
+        state = _canonical(state_home, "state_home", strict=False)
+        namespace_workspace = _safe_workspace(
+            workspace,
+            state_home=state,
+            profile=profile,
+            protected_paths=protected_paths,
+        )
+
+    env = _filtered_environment()
+    env.update(
+        HOME=str(home),
+        XDG_CONFIG_HOME=str(home / ".config"),
+        XDG_DATA_HOME=str(home / ".local/share"),
+        XDG_STATE_HOME=str(home / ".local/state"),
+        XDG_CACHE_HOME=str(home / ".cache"),
+        XDG_RUNTIME_DIR=f"/run/user/{os.getuid()}",
+        TMPDIR="/tmp",
+        BROWSER="/usr/bin/false",
+        PATH="/usr/local/bin:/usr/bin:/bin",
+    )
+
+    command = [
+        shutil.which(_BWRAP) or _BWRAP,
+        "--unshare-user",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--die-with-parent",
+    ]
+    for path in ("/usr", "/etc", "/lib", "/lib64"):
+        if Path(path).exists():
+            command += ["--ro-bind", path, path]
+    uid_runtime = f"/run/user/{os.getuid()}"
+    command += [
+        "--symlink",
+        "usr/bin",
+        "/bin",
+        "--symlink",
+        "usr/sbin",
+        "/sbin",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/tmp",
+        "--tmpfs",
+        "/run",
+        "--dir",
+        uid_runtime,
+        "--dir",
+        "/opt/seatmux",
+        "--ro-bind",
+        str(executable),
+        _NAMESPACE_BINARY,
+        "--bind",
+        str(profile),
+        str(home),
+    ]
+    if namespace_workspace is not None:
+        command += ["--bind", str(namespace_workspace), str(namespace_workspace)]
+        host_cwd = str(namespace_workspace)
+    else:
+        host_cwd = str(home)
+    command += ["--chdir", host_cwd, "--", _NAMESPACE_BINARY, *argv[1:]]
+    return command, env, "/"

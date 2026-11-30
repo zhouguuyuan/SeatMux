@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="SeatMux 本机账号与任务控制台">
+  <title>SeatMux · 本机管理台</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <div id="sidebar-scrim" class="sidebar-scrim" hidden></div>
+    <aside id="sidebar" class="sidebar" aria-label="主导航">
+      <div class="brand-lockup">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M7 4.5h10a2.5 2.5 0 0 1 2.5 2.5v10a2.5 2.5 0 0 1-2.5 2.5H7A2.5 2.5 0 0 1 4.5 17V7A2.5 2.5 0 0 1 7 4.5Z"/><path d="M8 9.5h8M8 13h5"/></svg></span>
+        <span><strong>SeatMux</strong><small>本机账号台</small></span>
+        <button id="sidebar-close" class="icon-button sidebar-close" type="button" aria-label="关闭导航">×</button>
+      </div>
+      <nav class="primary-nav" aria-label="功能导航">
+        <div class="nav-group"><span class="nav-group-title">运行</span>
+          <a href="#/overview" data-route="overview"><span class="nav-icon">⌂</span><span>概览</span></a>
+          <a href="#/run" data-route="run"><span class="nav-icon">▶</span><span>任务运行</span><span id="nav-job-count" class="nav-count" hidden>0</span></a>
+        </div>
+        <div class="nav-group"><span class="nav-group-title">账号</span>
+          <a href="#/accounts" data-route="accounts"><span class="nav-icon">◎</span><span>账号管理</span></a>
+          <a href="#/login" data-route="login"><span class="nav-icon">↗</span><span>官方登录</span></a>
+          <a href="#/agents" data-route="agents"><span class="nav-icon">✦</span><span>Agent 能力</span></a>
+        </div>
+        <div class="nav-group"><span class="nav-group-title">观测</span>
+          <a href="#/quota" data-route="quota"><span class="nav-icon">◔</span><span>配额管理</span></a>
+          <a href="#/history" data-route="history"><span class="nav-icon">≡</span><span>运行记录</span></a>
+        </div>
+        <div class="nav-group"><span class="nav-group-title">控制</span>
+          <a href="#/system" data-route="system"><span class="nav-icon">⚙</span><span>系统设置</span></a>
+        </div>
+      </nav>
+      <div class="sidebar-footnote"><span class="status-dot"></span><span>仅本机访问</span></div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div class="topbar-title"><button id="sidebar-open" class="icon-button mobile-menu" type="button" aria-label="打开导航">☰</button><div><p class="eyebrow">SEATMUX / LOCAL</p><h1 id="page-title">概览</h1></div></div>
+        <div class="topbar-actions">
+          <button id="refresh-all" class="icon-button" type="button" aria-label="刷新数据" title="刷新数据">↻</button>
+          <button id="theme-toggle" class="icon-button" type="button" aria-label="切换主题" title="切换主题">☾</button>
+          <button id="sidebar-toggle" class="icon-button desktop-only" type="button" aria-label="收起侧栏" title="收起侧栏">‹</button>
+          <button id="open-add" class="primary-button" type="button"><span aria-hidden="true">+</span> 添加账号</button>
+        </div>
+      </header>
+
+      <div id="auth-warning" class="auth-warning" role="alert" hidden><span class="warning-icon" aria-hidden="true">!</span><span>当前页面没有有效访问令牌。请重新使用 <code>seatmux ui</code> 输出的启动链接。</span></div>
+      <div class="persistent-note"><span class="note-icon" aria-hidden="true">i</span><span>官方认证由各 CLI 完成，SeatMux 不接收密码、Token 或验证码。</span></div>
+
+      <section id="view-overview" class="view-section" data-view="overview">
+        <div class="hero-row"><div><p class="section-kicker">WORKSPACE OVERVIEW</p><h2>本机运行状态</h2><p class="lede">从当前登记账号和任务实时推导，不编造 usage 或账单。</p></div><a class="secondary-button" href="#/run">开始一个任务 <span aria-hidden="true">→</span></a></div>
+        <div id="overview-stats" class="stat-grid" aria-live="polite"></div>
+        <div class="overview-columns"><article class="panel"><div class="panel-heading"><div><p class="section-kicker">ACCOUNTS</p><h3>账号占用</h3></div><a href="#/accounts" class="quiet-link">管理账号 →</a></div><div id="overview-accounts" class="overview-account-list"></div></article><article class="panel"><div class="panel-heading"><div><p class="section-kicker">RECENT RUNS</p><h3>最近运行</h3></div><a href="#/history" class="quiet-link">查看全部 →</a></div><div id="overview-runs" class="overview-run-list"></div></article></div>
+      </section>
+
+      <section id="view-run" class="view-section" data-view="run" hidden>
+        <div class="section-heading"><div><p class="section-kicker">RUN TASK</p><h2>任务运行</h2><p class="lede">保留当前表单与显式账号选择；切页和轮询不会打断编辑。</p></div><span class="section-hint">任务在网页关闭后继续运行</span></div>
+        <form id="run-form" class="run-form panel"><div class="field"><label for="run-agent">Agent</label><select id="run-agent" required></select></div><div class="field"><label for="run-account">账号</label><select id="run-account" required></select></div><div class="field"><label for="run-model">模型 <span>可选</span></label><input id="run-model" type="text" placeholder="输入实际模型名"></div><div class="field"><label for="run-cwd">工作区</label><input id="run-cwd" type="text" placeholder="/path/to/workspace" required></div><div class="field"><label for="run-timeout">超时（秒）</label><input id="run-timeout" type="number" min="1" max="86400" value="1800" required></div><div class="field field-prompt"><label for="run-prompt">Prompt</label><textarea id="run-prompt" rows="6" placeholder="明确描述要执行的任务" required></textarea></div><div class="run-form-footer"><p>真实调用可能消耗账号额度。</p><button class="primary-button" type="submit">运行任务 <span aria-hidden="true">→</span></button></div></form>
+        <div class="subsection-heading"><div><p class="section-kicker">CURRENT SESSION</p><h3>当前会话任务</h3></div><span class="section-hint">完整结果仅保留在本次服务内存中</span></div><div id="job-list" class="job-list" aria-live="polite"></div>
+      </section>
+
+      <section id="view-accounts" class="view-section" data-view="accounts" hidden>
+        <div class="section-heading"><div><p class="section-kicker">ACCOUNT MANAGEMENT</p><h2>账号管理 <span id="account-count" class="heading-count">0</span></h2><p class="lede">筛选和选择只作用于当前可见页。</p></div><button id="accounts-refresh" class="secondary-button" type="button">刷新列表</button></div>
+        <div class="toolbar panel"><label class="search-field"><span aria-hidden="true">⌕</span><input id="account-search" type="search" placeholder="搜索账号或显示名称" autocomplete="off"></label><select id="account-agent-filter" aria-label="按 Agent 筛选"><option value="all">全部 Agent</option></select><select id="account-enabled-filter" aria-label="按启用状态筛选"><option value="all">全部状态</option><option value="enabled">已启用</option><option value="disabled">已停用</option></select><select id="account-busy-filter" aria-label="按占用筛选"><option value="all">全部占用</option><option value="busy">忙碌</option><option value="idle">空闲</option></select><div class="view-switch" role="group" aria-label="账号视图"><button id="accounts-card-view" class="active" type="button" aria-label="卡片视图">▦</button><button id="accounts-list-view" type="button" aria-label="列表视图">☷</button></div></div>
+        <div id="account-batch" class="batch-bar" hidden><span><strong id="account-selected-count">0</strong> 个账号已选择</span><div><button id="select-visible-accounts" class="text-button" type="button">全选当前页</button><button id="batch-enable" class="secondary-button" type="button">启用</button><button id="batch-disable" class="secondary-button" type="button">停用</button><button id="batch-remove" class="danger-outline-button" type="button">移除</button><button id="clear-account-selection" class="text-button" type="button">清空选择</button></div></div>
+        <div id="batch-results" class="panel batch-results" hidden role="status"></div><div id="account-empty" class="empty-state" hidden><div class="empty-icon" aria-hidden="true">＋</div><h3>还没有匹配的账号</h3><p>按需添加任意数量账号，认证后手动刷新配额。</p><button class="secondary-button" data-empty-add type="button">添加账号</button></div><div id="account-grid" class="account-grid" aria-live="polite"></div>
+        <div class="pagination"><span id="account-page-summary" class="field-help"></span><div class="pagination-actions"><button id="account-prev" class="secondary-button" type="button">上一页</button><span id="account-page" class="page-number">1 / 1</span><button id="account-next" class="secondary-button" type="button">下一页</button><select id="account-page-size" aria-label="每页数量"><option value="6">6 / 页</option><option value="12" selected>12 / 页</option><option value="24">24 / 页</option></select></div></div>
+      </section>
+
+      <section id="view-login" class="view-section" data-view="login" hidden><div class="section-heading"><div><p class="section-kicker">OFFICIAL LOGIN</p><h2>官方登录</h2><p class="lede">选择真实支持的 Agent，创建账号后手动启动其官方 CLI。</p></div><span id="provider-count" class="section-hint"></span></div><div class="login-next panel" hidden id="login-next"><span class="next-icon">1</span><div><strong>下一步：完成官方登录</strong><p id="login-next-text">账号已创建。点击官方登录，SeatMux 会打开独立终端。</p></div><button id="login-next-action" class="primary-button" type="button">官方登录</button></div><div id="provider-grid" class="provider-grid"></div></section>
+
+      <section id="view-agents" class="view-section" data-view="agents" hidden><div class="section-heading"><div><p class="section-kicker">AGENT REGISTRY</p><h2>Agent 能力</h2><p class="lede">registry 描述入口边界；安装、认证和真实任务验收分别显示。</p></div></div><div id="agent-capability-grid" class="capability-grid"></div></section>
+
+      <section id="view-quota" class="view-section" data-view="quota" hidden><div class="section-heading"><div><p class="section-kicker">QUOTA OBSERVATION</p><h2>配额管理</h2><p class="lede">仅显示官方观测结果；未知、过期、失败和真实 0% 不互相混淆。</p></div><div class="section-tools"><input id="quota-search" type="search" placeholder="搜索账号或 Agent" aria-label="搜索配额账号"><select id="quota-group" class="compact-select" aria-label="配额组"><option value="gemini">Gemini</option><option value="3p">3P</option></select><button id="refresh-quota-all" class="secondary-button" type="button">按 Agent 批量刷新</button></div></div><div id="quota-busy-note" class="inline-status" hidden></div><div id="quota-grid" class="quota-grid"></div></section>
+
+      <section id="view-history" class="view-section" data-view="history" hidden><div class="section-heading"><div><p class="section-kicker">RUN HISTORY</p><h2>运行记录</h2><p class="lede">持久记录只含摘要字段，不含 prompt 或回复正文。</p></div><button id="history-refresh" class="secondary-button" type="button">刷新记录</button></div><div class="toolbar panel history-toolbar"><select id="history-agent-filter" aria-label="按 Agent 筛选"><option value="">全部 Agent</option></select><select id="history-account-filter" aria-label="按账号筛选"><option value="">全部账号</option></select><select id="history-status-filter" aria-label="按状态筛选"><option value="">全部状态</option><option value="success">成功</option><option value="error">失败</option><option value="cancelled">已取消</option></select></div><div class="table-wrap panel"><table><thead><tr><th>完成时间</th><th>账号 / Agent</th><th>模型</th><th>状态</th><th>退出码</th><th>耗时</th></tr></thead><tbody id="history-table-body"></tbody></table><div id="history-empty" class="empty-inline" hidden>暂无持久运行摘要</div></div><div class="pagination"><span id="history-summary" class="field-help"></span><div class="pagination-actions"><button id="history-prev" class="secondary-button" type="button">上一页</button><span id="history-page" class="page-number">1 / 1</span><button id="history-next" class="secondary-button" type="button">下一页</button></div></div></section>
+
+      <section id="view-system" class="view-section" data-view="system" hidden><div class="section-heading"><div><p class="section-kicker">SYSTEM</p><h2>系统设置</h2><p class="lede">本页只提供浏览器偏好和服务能力说明，不编辑任意配置文件。</p></div></div><div class="system-grid"><article class="panel settings-panel"><div class="panel-heading"><div><p class="section-kicker">APPEARANCE</p><h3>外观偏好</h3></div></div><div class="setting-row"><div><strong>主题</strong><small>默认深色，也可切换浅色或跟随系统</small></div><select id="theme-select"><option value="system">跟随系统</option><option value="dark">深色</option><option value="light">浅色</option></select></div><div class="setting-row"><div><strong>账号视图</strong><small>仅保存在当前浏览器，不影响服务端</small></div><select id="view-density"><option value="comfortable">舒适</option><option value="compact">紧凑</option></select></div></article><article class="panel settings-panel"><div class="panel-heading"><div><p class="section-kicker">SERVICE</p><h3>服务信息</h3></div></div><dl id="system-details" class="system-details"></dl></article></div></section>
+    </main>
+  </div>
+
+  <template id="account-template"><article class="account-card"><div class="account-select"><input class="account-check" type="checkbox" aria-label="选择账号"></div><div class="card-head"><div class="account-identity"><span class="account-avatar"></span><div><h3 class="account-title"></h3><p class="account-id"></p></div></div><span class="enabled-badge"></span></div><div class="account-meta"><span class="mode-label"></span><span class="isolation-label"></span><span class="identity-label">身份未核实</span></div><div class="quota-list"></div><p class="quota-updated field-help"></p><div class="card-foot"><span class="inflight-label"></span><div class="card-actions"><button class="text-button login-action" type="button">官方登录</button><button class="text-button refresh-action" type="button">刷新配额</button><button class="text-button rename-action" type="button">改名</button><button class="text-button remove-action" type="button">移除</button><button class="icon-button-small more-action" type="button" aria-label="更多操作">···</button></div></div></article></template>
+  <template id="quota-template"><div class="quota-row"><div class="quota-copy"><span class="quota-name"></span><span class="quota-status"></span></div><span class="quota-value"></span></div></template>
+  <template id="job-template"><article class="job-card"><div class="job-main"><span class="job-kind"></span><div><h3 class="job-title"></h3><p class="job-detail"></p></div></div><div class="job-result"></div><button class="secondary-button view-job" type="button">查看结果</button><button class="secondary-button cancel-job" type="button">取消</button></article></template>
+
+  <dialog id="account-dialog" class="modal-dialog"><form id="account-form" method="dialog"><div class="modal-head"><div><p class="section-kicker">NEW ACCOUNT</p><h2>添加账号</h2></div><button class="close-button" value="cancel" type="submit" formnovalidate aria-label="关闭">×</button></div><p class="modal-intro">先选择 Agent 和账号模式。创建后不会自动登录，也不会静默切换 current。</p><div class="form-grid"><div class="field"><label for="account-agent">Agent</label><select id="account-agent" required></select></div><div class="field"><label for="account-label">显示名称 <span>可选</span></label><input id="account-label" type="text" maxlength="80" placeholder="例如：工作账号"></div><div class="field"><label for="account-mode">账号模式</label><select id="account-mode" required><option value="" disabled hidden>请选择账号模式</option><option value="managed" selected>managed · 独立账号</option><option value="current">current · 当前会话</option></select><small id="mode-help" class="field-help"></small></div></div><details class="advanced-fields"><summary>高级：自定义 ASCII 别名</summary><div class="field"><label for="account-name">账号 ID <span>可选</span></label><input id="account-name" type="text" maxlength="48" pattern="[A-Za-z0-9_-]+" placeholder="留空由后端生成"></div></details><div id="account-form-error" class="form-error" role="alert" hidden></div><div class="modal-actions"><button class="secondary-button" value="cancel" type="submit" formnovalidate>取消</button><button class="primary-button" id="create-account" value="default" type="submit">创建账号</button></div></form></dialog>
+  <dialog id="account-detail-dialog" class="modal-dialog"><form id="account-detail-form" method="dialog"><div class="modal-head"><div><p class="section-kicker">ACCOUNT DETAIL</p><h2 id="detail-title">账号详情</h2></div><button class="close-button" value="cancel" type="submit" formnovalidate aria-label="关闭">×</button></div><dl id="account-detail-list" class="detail-list"></dl><div class="field"><label for="detail-label">显示名称</label><input id="detail-label" maxlength="80"></div><div id="detail-error" class="form-error" role="alert" hidden></div><div class="modal-actions"><button id="detail-login" class="secondary-button" type="button">官方登录</button><button id="detail-save" class="primary-button" value="default" type="submit">保存改名</button></div></form></dialog>
+  <dialog id="confirm-dialog" class="modal-dialog confirm-modal"><form id="confirm-form" method="dialog"><div class="modal-head"><h2 id="confirm-title">请确认</h2><button class="close-button" value="cancel" type="submit" formnovalidate aria-label="关闭">×</button></div><p id="confirm-message"></p><div class="modal-actions"><button class="secondary-button" value="cancel" type="submit" formnovalidate>取消</button><button id="confirm-action" class="danger-button" value="default" type="submit">确认</button></div></form></dialog>
+  <dialog id="command-dialog" class="modal-dialog"><form method="dialog"><div class="modal-head"><div><p class="section-kicker">OFFICIAL CLI</p><h2>启动官方登录</h2></div><button class="close-button" value="cancel" type="submit" formnovalidate aria-label="关闭">×</button></div><p id="command-message" class="modal-intro"></p><div class="command-box"><code id="login-command"></code><button id="copy-command" class="secondary-button" type="button">复制命令</button></div><p class="field-help">请在新终端完成官方登录，再回到这里点击刷新配额验证。网页不会接收密码、Token 或验证码。</p><div class="modal-actions"><button class="primary-button" value="default" type="submit">知道了</button></div></form></dialog>
+  <dialog id="result-dialog" class="modal-dialog result-modal"><form method="dialog"><div class="modal-head"><h2>任务结果</h2><button class="close-button" type="submit" aria-label="关闭">×</button></div><pre id="job-output"></pre><p class="field-help">完整正文仅保留在本次服务内存中；持久化记录不含 prompt/回复。</p></form></dialog>
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+  <script src="app.js" defer></script>
+</body>
+</html>

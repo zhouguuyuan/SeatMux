@@ -1,0 +1,154 @@
+"""隔离器接线测试；只启动自建fake，不执行Google登录或真实模型。"""
+
+import asyncio
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from seatmux.adapters.native import execute_native
+from seatmux.adapters.registry import get_agent
+from seatmux.cli import _login, _refresh
+from seatmux.models import Account, QuotaSnapshot, QuotaWindow, RunRequest, SeatMuxError
+from seatmux.store import Store
+
+
+@pytest.fixture
+def isolated_account(tmp_path):
+    from seatmux.adapters.agy_isolation import available
+
+    if not available():
+        pytest.skip("需要Linux/bwrap")
+    home = tmp_path / "state"
+    profile = home / "profiles" / "one"
+    profile.mkdir(parents=True, mode=0o700)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    binary = tmp_path / "fake-agy"
+    binary.write_text("""#!/usr/bin/python3
+import json, os, subprocess, sys, time
+from pathlib import Path
+h = Path.home()
+assert "DBUS_SESSION_BUS_ADDRESS" not in os.environ
+assert "GOOGLE_API_KEY" not in os.environ
+assert not Path(f"/run/user/{os.getuid()}/bus").exists()
+if sys.argv[1:] == ["acp", "--login"]:
+    (h / "synthetic-session-not-oauth").write_text("test-only")
+    print("synthetic login completed")
+    sys.exit(0)
+if not (h / "synthetic-session-not-oauth").exists():
+    print("authentication required", file=sys.stderr)
+    sys.exit(1)
+prompt = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--print=")), "")
+if '/usage' in sys.argv:
+    prompt = '/usage'
+if prompt == "/usage":
+    buckets = [{"id": "gemini-" + w, "remaining_fraction": .7} for w in ("5h", "weekly")]
+    print(json.dumps({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [{"buckets": buckets}]}}}))
+elif prompt == "DELAY":
+    code = "import time;from pathlib import Path;time.sleep(.8);Path('escaped-child').write_text('unexpected')"
+    subprocess.Popen(["/usr/bin/python3", "-c", code])
+    Path("ready").write_text("yes")
+    time.sleep(30)
+else:
+    response = json.dumps({"cwd": os.getcwd(), "home": str(h), "session": (h / "synthetic-session-not-oauth").read_text()})
+    print(json.dumps({"status": "SUCCESS", "response": response}))
+""")
+    binary.chmod(0o700)
+    store = Store(home)
+    account = Account("one", "antigravity", str(profile), str(binary))
+    store.add_account(account)
+    yield store, account, workspace
+    store.close()
+
+
+def invoke(store, *args):
+    return subprocess.run(
+        [sys.executable, "-m", "seatmux", "--home", str(store.home), *args],
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+
+
+def test_cli_login_quota_run_use_same_isolated_home(isolated_account, monkeypatch):
+    store, account, workspace = isolated_account
+    monkeypatch.setenv("GOOGLE_API_KEY", "must-not-leak")
+    login = invoke(store, "accounts", "login", account.name)
+    assert login.returncode == 0, login.stderr
+    marker = Path(account.profile) / "synthetic-session-not-oauth"
+    assert marker.read_text() == "test-only"
+    assert marker.stat().st_mode & 0o777 == 0o600
+    quota = invoke(store, "quota", "refresh", "--agent", "agy", "--group", "gemini")
+    assert quota.returncode == 0, quota.stdout + quota.stderr
+    assert json.loads(quota.stdout)[0]["available"]
+    run = invoke(
+        store,
+        "run",
+        "--agent",
+        "agy",
+        "--account",
+        account.name,
+        "--cwd",
+        str(workspace),
+        "--prompt",
+        "REPORT",
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    data = json.loads(run.stdout)
+    response = json.loads(data["response"])
+    assert response["cwd"] == str(workspace.resolve())
+    assert response["session"] == "test-only"
+    assert store.db.execute("SELECT COUNT(*) FROM leases").fetchone()[0] == 0
+
+
+def test_busy_login_and_refresh_do_not_start_another_native_process(isolated_account):
+    store, account, _ = isolated_account
+    snapshot = QuotaSnapshot(account.name, "gemini", (QuotaWindow("weekly", 0.6),))
+    store.save_quota(snapshot)
+    _, lease = store.reserve(account.agent, "default", account.name)
+    try:
+        with pytest.raises(SeatMuxError) as failure:
+            _login(store, account)
+        assert failure.value.code == "account_busy"
+        result = asyncio.run(_refresh(store, get_agent("agy"), "gemini"))
+        assert result[0].error == "account_busy"
+        assert store.quota(account.name, "gemini") == snapshot
+        assert not (Path(account.profile) / "synthetic-session-not-oauth").exists()
+    finally:
+        store.release(lease)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_bwrap_timeout_and_cancel_stop_owned_descendants(isolated_account, cancel):
+    store, account, workspace = isolated_account
+    # 这是测试fixture自己的标记，不是任何真实凭证或厂商文件格式。
+    (Path(account.profile) / "synthetic-session-not-oauth").write_text("test-only")
+    request = RunRequest("antigravity", "DELAY", cwd=str(workspace), timeout=5 if cancel else 0.5)
+    task = asyncio.create_task(
+        execute_native(
+            get_agent("agy"),
+            account,
+            request,
+            state_home=store.home,
+            protected_paths=(store.home, account.profile),
+        )
+    )
+    if cancel:
+        for _ in range(200):
+            if (workspace / "ready").exists() or task.done():
+                break
+            await asyncio.sleep(0.01)
+        assert (workspace / "ready").exists()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        result = await task
+        assert result.status == "timeout"
+        assert (workspace / "ready").exists()
+    await asyncio.sleep(1)
+    assert not (workspace / "escaped-child").exists()
