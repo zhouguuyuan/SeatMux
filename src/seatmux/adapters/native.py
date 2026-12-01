@@ -133,10 +133,14 @@ def parse_native_output(agent: str, output: str, account: str, model: str | None
 async def execute_native(
     spec: AgentSpec, account: Account, request: RunRequest, *, state_home=None, protected_paths=()
 ) -> RunResult:
+    isolated = spec.name == "antigravity" and account.mode == "managed"
+    if (request.workspace_include or request.workspace_exclude) and not isolated:
+        raise SeatMuxError(
+            "workspace_options_unsupported", "工作区include/exclude只支持Linux/bwrap managed agy"
+        )
     validate_account(spec, account, state_home=state_home, protected_paths=protected_paths)
     argv, stdin = native_command(spec, account, request)
     env, cwd = build_environment(spec, account), request.cwd
-    isolated = spec.name == "antigravity" and account.mode == "managed"
     if isolated:
         from seatmux.adapters.agy_isolation import prepare_agy_launch
 
@@ -146,6 +150,8 @@ async def execute_native(
             state_home=state_home,
             workspace=request.cwd,
             protected_paths=protected_paths,
+            workspace_include=request.workspace_include,
+            workspace_exclude=request.workspace_exclude,
         )
     started = time.monotonic()
     process = await run_process(

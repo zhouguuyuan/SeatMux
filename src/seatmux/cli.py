@@ -98,6 +98,14 @@ def parser():
     prompts.add_argument("--prompt")
     prompts.add_argument("--prompt-file", type=Path)
     run.add_argument("--cwd", type=Path, default=Path.cwd())
+    run.add_argument(
+        "--workspace-include", action="append", default=[], metavar="RELPATH",
+        help="managed agy：向.claude只读合成根显式绑定子项目；可重复，不暴露认证/会话入口",
+    )
+    run.add_argument(
+        "--workspace-exclude", action="append", default=[], metavar="RELPATH",
+        help="managed agy：以不可写的空挂载隐藏工作区内路径；可重复，不修改宿主内容",
+    )
     run.add_argument("--timeout", type=float, default=300)
     run.add_argument("--json", action="store_true")
     return root
@@ -167,7 +175,9 @@ async def _run(store, args):
     if not prompt.strip():
         raise SeatMuxError("prompt_required", "任务不能为空", 2)
     request = RunRequest(
-        spec.name, prompt, args.model, args.account, str(args.cwd.absolute()), args.timeout
+        spec.name, prompt, args.model, args.account, str(args.cwd.absolute()), args.timeout,
+        workspace_include=tuple(args.workspace_include),
+        workspace_exclude=tuple(args.workspace_exclude),
     )
     result = await run_request(store, request)
     emit(result.to_dict())

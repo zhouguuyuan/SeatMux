@@ -184,6 +184,31 @@ def validate_profile(
     return profile
 
 
+# 宿主Claude认证、跨会话记录和运行状态不能作为项目重新暴露。
+_CLAUDE_PRIVATE_DIRS = frozenset({
+    "projects", "sessions", "session", "session-env", "shell-snapshots", "todos",
+    "tasks", "teams", "jobs", "state", "daemon", "debug", "backups", "cache",
+    "file-history", "history", "telemetry", "usage-data", "memory", "plans",
+    "paste-cache", "downloads", "tmp", "artifacts", "instruction-history",
+    "feedback", "plugins", "worktrees", "PROJECT_MEMORY", "credentials", "auth",
+    "keyring", "keyrings",
+})
+
+
+def _claude_private_path(path: Path, root: Path) -> bool:
+    relative = path.relative_to(root)
+    if not relative.parts:
+        return False
+    first = relative.parts[0]
+    entry = root / first
+    # 根级文件只开放明确的手写指令；settings及其备份等默认不暴露。
+    return (
+        first.startswith((".", "settings", "claudex.settings", "history", "stats-", "daemon."))
+        or first in _CLAUDE_PRIVATE_DIRS
+        or (not entry.is_dir() and first != "CLAUDE.md")
+    )
+
+
 def _safe_workspace(
     workspace: str | Path,
     *,
@@ -205,12 +230,73 @@ def _safe_workspace(
         Path("/root"),
     }:
         raise _error("unsafe_workspace", "workspace不能暴露宿主运行目录或覆盖隔离挂载点")
-    if not path.is_dir() or _dangerous_path(path, _passwd_home()):
-        raise _error("unsafe_workspace", "workspace不是安全的已存在目录")
+    home = _passwd_home()
+    claude_root = home / ".claude"
+    in_claude = path.is_relative_to(claude_root)
+    if not path.is_dir() or (
+        _claude_private_path(path, claude_root) if in_claude else _dangerous_path(path, home)
+    ):
+        raise _error("unsafe_workspace", "workspace不是安全的项目目录；认证/会话入口不可暴露")
     all_protected = [state_home, profile, *_protected(protected_paths)]
     if any(_overlap(path, other) for other in all_protected):
         raise _error("workspace_overlap", "workspace不能与state/profile或其它保护路径重叠")
     return path
+
+
+def _workspace_path(workspace: Path, value: str) -> Path:
+    relative = Path(value)
+    if not value or relative.is_absolute() or not relative.parts or ".." in relative.parts:
+        raise _error("invalid_workspace_path", "include/exclude必须是工作区内非空相对路径，不能包含..")
+    raw = workspace / relative
+    if _has_symlink_component(raw):
+        raise _error("unsafe_workspace", "include/exclude路径包含符号链接")
+    path = _canonical(raw, "workspace include/exclude", strict=True)
+    if not path.is_relative_to(workspace) or path == workspace:
+        raise _error("invalid_workspace_path", "include/exclude不能越出工作区或指向整个工作区")
+    if not (path.is_dir() or path.is_file()):
+        raise _error("invalid_workspace_path", "include/exclude目标必须是已存在的普通文件或目录")
+    return path
+
+
+def _workspace_mounts(
+    workspace: Path, includes: tuple[str, ...], excludes: tuple[str, ...]
+) -> list[str]:
+    claude_root = _passwd_home() / ".claude"
+    projected = workspace == claude_root
+    if includes and not projected:
+        raise _error("invalid_workspace_include", "include仅用于.claude合成根；普通项目直接使用--cwd")
+    exposed = []
+    for value in includes:
+        path = _workspace_path(workspace, value)
+        if _claude_private_path(path, claude_root):
+            raise _error("unsafe_workspace", "include不能暴露Claude认证、配置或其它会话状态")
+        if any(_overlap(path, other) for other in exposed):
+            raise _error("invalid_workspace_include", "include路径重复或重叠")
+        exposed.append(path)
+    if not projected:
+        exposed = [workspace]
+
+    hidden = []
+    for value in excludes:
+        path = _workspace_path(workspace, value)
+        if not any(path.is_relative_to(other) for other in exposed):
+            raise _error("invalid_workspace_exclude", "exclude必须位于显式暴露的项目中")
+        if any(_overlap(path, other) for other in hidden):
+            raise _error("invalid_workspace_exclude", "exclude路径重复或重叠")
+        hidden.append(path)
+
+    command = ["--tmpfs", str(workspace)] if projected else []
+    for path in exposed:
+        command += ["--bind", str(path), str(path)]
+    for path in hidden:
+        if path.is_dir():
+            command += ["--tmpfs", str(path), "--remount-ro", str(path)]
+        else:
+            command += ["--ro-bind", "/dev/null", str(path)]
+    if projected:
+        # 非递归：只读合成根，不改变显式子项目bind的读写权限。
+        command += ["--remount-ro", str(workspace)]
+    return command
 
 
 def _filtered_environment() -> dict[str, str]:
@@ -232,6 +318,8 @@ def prepare_agy_launch(
     state_home: str | Path,
     workspace: str | Path | None = None,
     protected_paths: tuple[str | Path, ...] = (),
+    workspace_include: tuple[str, ...] = (),
+    workspace_exclude: tuple[str, ...] = (),
 ) -> tuple[list[str], dict[str, str], str]:
     """生成隔离argv/env及宿主启动cwd；namespace内工作目录由bwrap设置。"""
 
@@ -251,6 +339,8 @@ def prepare_agy_launch(
 
     home = _passwd_home()
     namespace_workspace = None
+    if workspace is None and (workspace_include or workspace_exclude):
+        raise _error("invalid_workspace_path", "include/exclude需要明确的workspace")
     if workspace is not None:
         state = _canonical(state_home, "state_home", strict=False)
         namespace_workspace = _safe_workspace(
@@ -312,7 +402,7 @@ def prepare_agy_launch(
         str(home),
     ]
     if namespace_workspace is not None:
-        command += ["--bind", str(namespace_workspace), str(namespace_workspace)]
+        command += _workspace_mounts(namespace_workspace, workspace_include, workspace_exclude)
         host_cwd = str(namespace_workspace)
     else:
         host_cwd = str(home)

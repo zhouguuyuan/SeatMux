@@ -138,6 +138,12 @@ async def refresh_quotas(store, spec, group, names=None):
 
 async def run_request(store, request: RunRequest):
     spec = get_agent(request.agent)
+    if (request.workspace_include or request.workspace_exclude) and (
+        spec.name != "antigravity" or spec.backend != "native"
+    ):
+        raise SeatMuxError(
+            "workspace_options_unsupported", "工作区include/exclude只支持Linux/bwrap managed agy"
+        )
     if not math.isfinite(request.timeout) or request.timeout <= 0:
         raise SeatMuxError("invalid_timeout", "timeout必须是有限正数", 2)
     cwd = Path(request.cwd).expanduser().absolute()

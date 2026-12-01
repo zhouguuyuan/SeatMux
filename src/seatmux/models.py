@@ -96,6 +96,8 @@ class RunRequest:
     account: str = "auto"
     cwd: str = field(default_factory=lambda: str(Path.cwd()))
     timeout: float = 300.0
+    workspace_include: tuple[str, ...] = ()
+    workspace_exclude: tuple[str, ...] = ()
 
 
 @dataclass

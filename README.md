@@ -185,10 +185,36 @@ Antigravity managed 调用隔离环境中的官方 `agy acp --login`；认证输
 - 校验 Host、Origin 和 API 请求头；无跨域、通用 shell、任意文件读取或凭证导入接口。
 - CSP 与纯文本 DOM 渲染，账号名和任务输出不会成为 HTML。
 - 不默认继承其它账号的认证变量或第三方模型端点覆盖；正常 HTTP(S) 出口代理可以保留。
-- 工作区不能与 SeatMux 状态／任何账号 profile、宿主凭证目录或保留系统路径交叠。应选择项目目录，不要选择整个 HOME 或根目录。
+- 工作区不能与 SeatMux 状态／任何账号 profile、宿主凭证目录或保留系统路径交叠。应选择项目目录，不要选择整个 HOME 或系统根目录。managed Antigravity 的 `.claude` 工作区例外使用下述受控视图，不取消认证隔离。
 - `current` 是明确沿用默认会话，**不是独立账号隔离**，同一 Agent 只能登记一个 current 别名。
 
 此隔离边界保护可信官方 CLI 的认证存储，不是运行恶意代码的完整沙箱。任务具备其工作区权限，仍要审查你交给 Agent 的操作。
+
+### `.claude` 工作区（managed Antigravity）
+
+`.claude` **根目录是默认隐藏、只读的合成视图**，不是宿主目录的完整副本。
+不加 include 时仍能启动，但看不到宿主文件；通过重复 `--workspace-include` 选择可读写的子项目。
+认证、settings 及备份、会话、历史和运行状态入口不能被 include 重新暴露。
+在合成根新建文件会失败；请在已选择的子项目中新建文件，写入会持久化到该项目。
+
+```bash
+# 路径必须真实存在；模型ID使用本机官方目录中的值。
+seatmux --home /path/to/seatmux-state run --agent agy --account auto \
+  --model ACTUAL_MODEL_ID --cwd "$HOME/.claude" \
+  --workspace-include skills --prompt '检查skills中的任务说明' --json
+
+# 也可以直接选择.claude下的项目，排除其内部含秘密的配置目录。
+seatmux --home /path/to/seatmux-state run --agent agy --account auto \
+  --model ACTUAL_MODEL_ID --cwd "$HOME/.claude/my-project" \
+  --workspace-exclude private-config --prompt '执行项目任务，不访问private-config' --json
+```
+
+- `--workspace-include RELPATH` 仅用于 `.claude` 合成根；普通项目直接使用 `--cwd`。
+- `--workspace-exclude RELPATH` 可重复，隐藏已暴露项目内的**已存在**文件或目录；根视图中相对于 `.claude`，项目工作区中相对于项目。目录呈现为不可写的空目录，文件不可读或呈现为空，宿主原文件不变。配置目录整体排除可同时隐藏其中 live 配置与备份。
+- 两者拒绝绝对路径、`..`、路径组件符号链接、重复/重叠项；exclude 必须落在已经暴露的项目内。缺失路径、敏感入口或不支持的后端/账号模式会返回结构化错误，不会忽略选项或回退未隔离运行。
+- 显式暴露的项目内容可被 Agent 读写。此功能**不会自动识别项目中的任意秘密**；调用者必须排除其中敏感目录。子项目的选择不代表授权读取宿主认证或其它会话。
+- `.claude` 仍不能作为 SeatMux state/profile 根；其它厂商凭证目录及系统保留路径的保护不变。现有 Web 和普通调用不传新字段即可保持兼容。
+- 根目录为空是预期行为，不是文件丢失；先显式选择项目。迁回普通 `--cwd` 并移除 include 即恢复原工作区行为；需要回滚代码时反向提交该变更，不删除账号资料。
 
 ### 服务条款与费用
 
