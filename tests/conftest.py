@@ -1,5 +1,4 @@
 import json
-import sys
 
 import pytest
 
@@ -8,13 +7,38 @@ import pytest
 def fake_agent(tmp_path):
     script = tmp_path / "official-cli-fixture"
     script.write_text(
-        f"#!{sys.executable}\n"
+        "#!/usr/bin/env python3\n"
         + r"""
 import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
 if '--version' in args:
     print('fixture-cli 1.0')
+    raise SystemExit(0)
+if args == ['acp']:
+    def reply(ident, value):
+        print(json.dumps({'jsonrpc':'2.0','id':ident,'result':value}),flush=True)
+    for line in sys.stdin:
+        r=json.loads(line); method=r.get('method'); ident=r.get('id'); value={}
+        if ident is None: continue
+        if method=='initialize':
+            value={'protocolVersion':1,'agentCapabilities':{},'authMethods':[{'id':'oauth-personal','name':'Google'}]}
+        elif method=='session/new':
+            value={'sessionId':'test-session','configOptions':[{'id':'model','name':'Model','category':'model','type':'select','currentValue':'gemini-test','options':[{'value':'gemini-test','name':'Gemini'}]}]}
+        elif method=='session/set_config_option':
+            value={'configOptions':[]}
+        elif method=='session/prompt':
+            text=r['params']['prompt'][0]['text']
+            print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'test-session','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':text}}}}),flush=True)
+            value={'stopReason':'end_turn'}
+        reply(ident,value)
+    raise SystemExit(0)
+if args[-2:] == ['auth', 'status']:
+    print(json.dumps({'loggedIn': True, 'authMethod': 'claude.ai', 'apiProvider': 'firstParty',
+                      'configDirectory': os.environ['CLAUDE_CONFIG_DIR']}))
+    raise SystemExit(0)
+if args[-2:] == ['login', 'status']:
+    print('Logged in using ChatGPT', file=sys.stderr)
     raise SystemExit(0)
 if '/usage' in args:
     groups = {f'{group}-{window}': {'remaining_fraction': .7}
@@ -46,6 +70,23 @@ else:
     )
     script.chmod(0o700)
     return str(script)
+
+
+@pytest.fixture
+def oauth_account(tmp_path, fake_agent):
+    from seatmux.adapters.agy_isolation import validate_profile
+    from seatmux.operations import register_account
+    from seatmux.store import Store
+
+    def create(agent, name="one"):
+        store = Store(tmp_path / "state")
+        try:
+            account = register_account(store, agent, name=name, executable=fake_agent)
+            validate_profile(account, store.home, create=True)
+            return account
+        finally:
+            store.close()
+    return create
 
 
 @pytest.fixture

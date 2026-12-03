@@ -65,6 +65,10 @@ class Store:
                 group_name TEXT NOT NULL, data TEXT NOT NULL,
                 PRIMARY KEY(account, group_name)
             );
+            CREATE TABLE IF NOT EXISTS verifications (
+                account TEXT PRIMARY KEY REFERENCES accounts(name) ON DELETE CASCADE,
+                data TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS leases (
                 id TEXT PRIMARY KEY, account TEXT NOT NULL REFERENCES accounts(name),
                 pid INTEGER NOT NULL, identity TEXT NOT NULL, started REAL NOT NULL
@@ -212,6 +216,31 @@ class Store:
                 (snapshot.account, snapshot.group, json.dumps(asdict(snapshot))),
             )
 
+    def verification(self, name: str):
+        row = self.db.execute(
+            "SELECT data FROM verifications WHERE account=?", (name,)
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save_verification(self, name: str, data: dict):
+        with self.transaction() as db:
+            self.account(name)
+            previous = self.verification(name)
+            # 登录失效标记或更新的检查，不能被较早开始的探测覆盖。
+            if previous and previous["checked_at"] > data["checked_at"]:
+                return
+            db.execute(
+                "INSERT OR REPLACE INTO verifications VALUES(?,?)",
+                (name, json.dumps(data, allow_nan=False)),
+            )
+
+    def last_success(self, agent: str):
+        row = self.db.execute(
+            "SELECT account,model,native_exit_code,finished FROM runs "
+            "WHERE agent=? AND status='success' ORDER BY finished DESC LIMIT 1", (agent,),
+        ).fetchone()
+        return dict(row) if row else None
+
     def quota(self, name: str, group: str) -> QuotaSnapshot | None:
         row = self.db.execute(
             "SELECT data FROM quotas WHERE account=? AND group_name=?", (name, group)
@@ -237,7 +266,7 @@ class Store:
                 account = self._account(row)
                 if requested != "auto" and account.name != requested:
                     continue
-                if not account.enabled:
+                if not account.enabled or account.mode != "managed" or account.allowed_env:
                     continue
                 count = db.execute(
                     "SELECT COUNT(*) FROM leases WHERE account=?", (account.name,)
@@ -260,6 +289,10 @@ class Store:
                         raise SeatMuxError("account_agent_mismatch", "账号不属于所选Agent")
                     if not account.enabled:
                         raise SeatMuxError("account_disabled", "账号已停用")
+                    if account.mode != "managed":
+                        raise SeatMuxError("oauth_profile_required", "旧current会话仅保留记录；请创建独立OAuth账号。")
+                    if account.allowed_env:
+                        raise SeatMuxError("oauth_env_forbidden", "OAuth-only不接受认证环境放行。")
                     raise SeatMuxError("account_busy", "账号已达到并发上限，请稍后重试")
                 raise SeatMuxError(
                     "no_eligible_account",

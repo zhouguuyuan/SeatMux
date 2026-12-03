@@ -8,7 +8,7 @@ import time
 from datetime import datetime
 from typing import Any
 
-from seatmux.adapters.registry import resolve_executable, validate_account
+from seatmux.adapters.registry import validate_account
 from seatmux.models import (
     Account,
     AgentSpec,
@@ -18,14 +18,13 @@ from seatmux.models import (
     RunResult,
     SeatMuxError,
 )
-from seatmux.runtime import build_environment, redact, run_process
+from seatmux.runtime import build_environment, official_command, redact, run_process
 
 
 def native_command(
     spec: AgentSpec, account: Account, request: RunRequest
 ) -> tuple[list[str], str | None]:
-    executable = resolve_executable(spec, account)
-    argv = [executable, *spec.run_args]
+    argv = official_command(spec, account, spec.run_args, cwd=request.cwd)
     stdin = request.prompt
     if request.model:
         if not spec.model_flag:
@@ -212,12 +211,20 @@ def parse_quota(payload: str, account: str, group: str, ttl: float = 120) -> Quo
             groups = {bucket["id"]: bucket for bucket in buckets}
         windows = []
         for suffix in ("5h", "weekly"):
-            item = groups[f"{group}-{suffix}"]
+            key = f"{group}-{suffix}"
+            if key not in groups:
+                continue
+            item = groups[key]
             remaining = 0.0 if item.get("disabled") else item["remaining_fraction"]
             if isinstance(remaining, bool) or not isinstance(remaining, (int, float)):
                 raise ValueError("额度必须是数值fraction")
             windows.append(QuotaWindow(suffix, remaining, _reset_time(item.get("reset_time"))))
-        return QuotaSnapshot(account, group, tuple(windows), ttl=ttl)
+        if not windows:
+            raise ValueError("没有所选分组的官方额度窗口")
+        return QuotaSnapshot(
+            account, group, tuple(windows), ttl=ttl,
+            error="quota_incomplete" if len(windows) < 2 else None,
+        )
     except (ValueError, KeyError, TypeError, AttributeError):
         return QuotaSnapshot(account, group, ttl=ttl, error="quota_unavailable")
 
@@ -235,8 +242,7 @@ async def query_quota(
     validate_account(spec, account, state_home=state_home, protected_paths=protected_paths)
     if not spec.quota_supported:
         return QuotaSnapshot(account.name, group, error="quota_query_unsupported")
-    executable = resolve_executable(spec, account)
-    argv = [executable, "--output-format", "json", "-p", "/usage"]
+    argv = official_command(spec, account, ("--output-format", "json", "-p", "/usage"))
     env = build_environment(spec, account)
     isolated = spec.name == "antigravity" and account.mode == "managed"
     if isolated:

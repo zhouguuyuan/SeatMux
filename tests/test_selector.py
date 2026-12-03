@@ -11,8 +11,8 @@ def setup_pool(home, profile_root):
     store = Store(home)
     for index, fractions in enumerate(((0.9, 0.1), (0.7, 0.5), (0.8, 0.7), (0.2, 0.9))):
         name = f"account{index}"
-        profile = profile_root / name
-        profile.mkdir(exist_ok=True)
+        profile = home / 'profiles' / name
+        profile.mkdir(parents=True, mode=0o700, exist_ok=True)
         store.add_account(Account(name, "codex", str(profile)))
         store.save_quota(
             QuotaSnapshot(

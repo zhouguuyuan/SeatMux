@@ -95,8 +95,8 @@ def _protected(protected_paths: tuple[str | Path, ...]) -> list[Path]:
 
 
 def _validate_profile_shape(account: Account, state_home: str | Path) -> tuple[Path, Path]:
-    if account.agent != "antigravity" or account.mode != "managed":
-        raise _error("auth_isolation_unavailable", "agy隔离只支持managed antigravity账号")
+    if account.agent not in {"antigravity", "claude", "codex"} or account.mode != "managed":
+        raise _error("oauth_profile_required", "OAuth-only需要独立managed profile。")
     if not account.name or Path(account.name).name != account.name or account.name in {".", ".."}:
         raise _error("invalid_account_name", "账号名不能作为profile目录名")
 

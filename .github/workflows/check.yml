@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,27 +18,57 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-      - name: Inspect runner resources
-        run: |
-          lscpu
-          free -m
-          uptime
-          df -h .
-          ps -eo pid,comm,%cpu,rss --sort=-rss | python3 -c 'import sys; print("".join(sys.stdin.readlines()[:12]), end="")'
+      - name: Install Linux profile sandbox
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - name: Install locked dependencies
         run: uv sync --frozen --extra web --python 3.14
-      - name: Lint and launcher syntax
+      - name: Lint and syntax checks
         run: |
           uv run --no-sync ruff check src tests
           bash -n seatmux.sh
           node --check src/seatmux/static/app.js
-      - name: Store and local management API
-        run: uv run --no-sync pytest -q tests/test_history.py tests/test_store.py tests/test_web.py
-      - name: Dynamic accounts and CLI
-        run: uv run --no-sync pytest -q tests/test_dynamic_accounts.py tests/test_cli.py
-      - name: Inspect resources after tests
-        if: always()
+      - name: Concurrent operations and task queue
+        run: uv run --no-sync pytest -q tests/test_operations.py tests/test_jobs.py tests/test_verification.py
+      - name: OAuth-only execution policy
+        run: uv run --no-sync pytest -q tests/test_oauth.py
+      - name: Login and local API
+        run: uv run --no-sync pytest -q tests/test_login.py tests/test_browser_login.py tests/test_web.py
+      - name: Service and launcher
+        run: uv run --no-sync pytest -q tests/test_service.py tests/test_launcher.py tests/test_cli.py
+      - name: State and history
+        run: uv run --no-sync pytest -q tests/test_history.py tests/test_store.py tests/test_dynamic_accounts.py
+      - name: Process lifecycle and native execution
+        run: uv run --no-sync pytest -q tests/test_lifecycle.py tests/test_native.py tests/test_selector.py
+      - name: Isolation and ACP
+        run: uv run --no-sync pytest -q tests/test_agy_isolation.py tests/test_agy_integration.py tests/test_acp.py
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install Linux profile sandbox
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - name: Install locked dependencies and Chromium
         run: |
-          free -m
-          uptime
-          ps -eo pid,comm,%cpu,rss --sort=-rss | python3 -c 'import sys; print("".join(sys.stdin.readlines()[:12]), end="")'
+          uv sync --frozen --extra web --python 3.14
+          uv run --no-sync playwright install --with-deps chromium
+          uv run --no-sync python - <<'PY' >> "$GITHUB_ENV"
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              print(f"SEATMUX_BROWSER={p.chromium.executable_path}")
+          PY
+      - name: Browser navigation and concurrent workspace
+        env:
+          SEATMUX_SCREENSHOTS: test-results/screenshots
+        run: uv run --no-sync pytest -q tests/test_browser.py tests/test_browser_concurrency.py
+      - name: Keep workspace screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: workspace-screenshots
+          path: test-results/screenshots
+          if-no-files-found: ignore

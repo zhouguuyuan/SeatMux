@@ -22,8 +22,8 @@ def test_one_command_routes_four_profiles_and_returns_machine_result(tmp_path, f
     store = Store(home)
     for index, fraction in enumerate((0.1, 0.4, 0.9, 0.2)):
         name = f"seat{index}"
-        profile = tmp_path / name
-        profile.mkdir()
+        profile = home / 'profiles' / name
+        profile.mkdir(parents=True, mode=0o700)
         store.add_account(Account(name, "codex", str(profile), fake_agent))
         store.save_quota(
             QuotaSnapshot(
@@ -49,7 +49,7 @@ def test_one_command_routes_four_profiles_and_returns_machine_result(tmp_path, f
     )
     assert process.returncode == 0, result
     assert result["account"] == "seat2"
-    assert result["response"] == str(tmp_path / "seat2")
+    assert result["response"] == str(home / 'profiles' / 'seat2')
     assert result["usage"]["input_tokens"] == 12
     store = Store(home)
     assert store.db.execute("select count(*) from leases").fetchone()[0] == 0
@@ -65,20 +65,21 @@ def test_cli_registration_stdin_and_failure_release(tmp_path, fake_agent):
         "accounts",
         "add",
         "--agent",
-        "antigravity",
+        "claude",
         "--name",
         "default",
-        "--current",
         "--binary",
         fake_agent,
     )
     assert process.returncode == 0
-    assert account["isolation"] == "default-session"
+    assert account["isolation"] == "native-selector"
+    from pathlib import Path
+    Path(account['profile']).mkdir(parents=True, mode=0o700)
     process, result = cli(
         home,
         "run",
         "--agent",
-        "agy",
+        "cc",
         "--account",
         "default",
         "--cwd",
@@ -87,11 +88,11 @@ def test_cli_registration_stdin_and_failure_release(tmp_path, fake_agent):
     )
     assert process.returncode == 0 and result["response"] == "stdin任务"
     process, result = cli(
-        home, "run", "--agent", "agy", "--account", "default", "--prompt", "FAIL_NATIVE"
+        home, "run", "--agent", "cc", "--account", "default", "--prompt", "FAIL_NATIVE"
     )
     assert process.returncode == 1 and result["native_exit_code"] == 23
     # 失败后马上再次调用能获取同一账号，不泄露并发占用，也未重放失败任务。
-    process, result = cli(home, "run", "--agent", "agy", "--account", "default", "--prompt", "ok")
+    process, result = cli(home, "run", "--agent", "cc", "--account", "default", "--prompt", "ok")
     assert process.returncode == 0
     store = Store(home)
     assert store.db.execute("select count(*) from runs").fetchone()[0] == 3
@@ -108,10 +109,11 @@ def test_quota_refresh_then_auto_run_uses_official_fixture(tmp_path, fake_agent)
         "agy",
         "--name",
         "default",
-        "--current",
         "--binary",
         fake_agent,
     )
+    from pathlib import Path
+    (Path(home) / 'profiles' / 'default').mkdir(parents=True, mode=0o700)
     process, snapshots = cli(home, "quota", "refresh", "--agent", "agy", "--group", "gemini")
     assert process.returncode == 0 and snapshots[0]["available"]
     process, result = cli(home, "run", "--agent", "agy", "--model", "gemini-test", "--prompt", "ok")
@@ -128,7 +130,6 @@ def test_unknown_quota_not_silently_round_robin(tmp_path, fake_agent):
         "claude",
         "--name",
         "default",
-        "--current",
         "--binary",
         fake_agent,
     )
@@ -160,21 +161,19 @@ def test_invalid_cli_is_json_and_does_not_create_state(tmp_path):
 
 def test_catalog_does_not_claim_live_acceptance(tmp_path):
     process, result = cli(tmp_path, "agents", "list", "--json")
-    assert process.returncode == 0 and len(result) == 14
+    assert process.returncode == 0 and len(result) == 3
     assert all(not row["live_verified"] for row in result)
 
 
 def test_state_release_failure_never_emits_two_json_results(
-    tmp_path, fake_agent, monkeypatch, capsys
+    tmp_path, oauth_account, monkeypatch, capsys
 ):
     import sqlite3
 
     from seatmux.cli import main
 
     home = tmp_path / "state"
-    store = Store(home)
-    store.add_account(Account("one", "claude", executable=fake_agent, mode="current"))
-    store.close()
+    oauth_account('claude')
 
     def fail_release(*args):
         raise sqlite3.OperationalError("state write failed after task")

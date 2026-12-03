@@ -30,6 +30,10 @@ class AgentSpec:
     model_flag: str | None = "--model"
     install_url: str = ""
     note: str = ""
+    login_hint: str = ""
+    login_url: str = ""
+    login_mode: str = "terminal"
+    auth_hosts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

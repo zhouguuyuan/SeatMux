@@ -116,15 +116,26 @@ async def _read_stderr(stream: asyncio.StreamReader | None) -> str:
 
 
 async def execute_acp(
-    argv: list[str], request: RunRequest, account: Account, env: dict[str, str]
+    argv: list[str], request: RunRequest, account: Account, env: dict[str, str],
+    *, state_home=None, protected_paths=(), probe=False,
 ) -> RunResult:
-    """运行调用方明确指定的官方ACP进程。
-
-    argv和env由调用方提供；这里不执行登录、选号、凭证复制或自建JSON-RPC。
-    """
+    """复用官方ACP SDK；agy在同一进程确认personal OAuth后才交付prompt。"""
     if not argv:
         return _error_result(request, account, "invalid_argv", "ACP argv 不能为空")
 
+    cwd = request.cwd
+    if account.agent == "antigravity":
+        from seatmux.adapters.agy_isolation import prepare_agy_launch
+        from seatmux.adapters.registry import AGENTS, validate_account
+        from seatmux.runtime import validate_oauth_config
+
+        validate_account(AGENTS[account.agent], account, state_home=state_home,
+                         protected_paths=protected_paths)
+        validate_oauth_config(AGENTS[account.agent], account)
+        argv, env, cwd = prepare_agy_launch(
+            account, argv, state_home=state_home,
+            workspace=None if probe else request.cwd, protected_paths=protected_paths,
+        )
     started = asyncio.get_running_loop().time()
     process: asyncio.subprocess.Process | None = None
     connection: Any = None
@@ -139,8 +150,9 @@ async def execute_acp(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=dict(env),
-            cwd=request.cwd,
+            cwd=cwd,
             start_new_session=True,
+            umask=0o077,
         )
         if process.stdin is None or process.stdout is None:
             return _error_result(request, account, "spawn_failed", "ACP 进程没有可用的标准输入输出")
@@ -152,7 +164,7 @@ async def execute_acp(
         )
 
         async def run_protocol() -> RunResult:
-            await connection.initialize(
+            initialized = await connection.initialize(
                 acp.PROTOCOL_VERSION,
                 client_capabilities=ClientCapabilities(
                     fs={"readTextFile": False, "writeTextFile": False},
@@ -161,6 +173,17 @@ async def execute_acp(
                 ),
                 client_info=Implementation(name="seatmux", version="0.1.0"),
             )
+            if account.agent == "antigravity":
+                if "oauth-personal" not in {method.id for method in initialized.auth_methods}:
+                    return _error_result(request, account, "auth_mode_unverified",
+                                         "官方ACP未提供个人OAuth认证方法。")
+                try:
+                    await connection.authenticate("oauth-personal")
+                except Exception:
+                    return _error_result(request, account, "auth_mode_unverified",
+                                         "个人OAuth未核实；请显式运行官方登录，不会自动切换认证。")
+            if probe:
+                return RunResult(agent=request.agent, account=account.name, status="success")
             session = await connection.new_session(cwd=request.cwd)
             session_id = session.session_id
 
@@ -237,7 +260,9 @@ async def execute_acp(
                 stderr_task.cancel()
                 await asyncio.gather(stderr_task, return_exceptions=True)
                 stderr = ""
-            if result is not None and result.error is not None and stderr:
+            # 认证错误不转发原始stderr；可能含授权URL或身份信息。
+            if (result is not None and result.error is not None and stderr
+                    and account.agent != "antigravity"):
                 result.error.setdefault("stderr", stderr)
 
     if result is None:

@@ -33,7 +33,7 @@ exclude = ["**/__pycache__/**", "**/*.pyc"]
 packages = ["src/seatmux"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/seatmux", "tests", "docs", ".github", ".gitignore", "README.md", "LICENSE", "pyproject.toml", "uv.lock", "seatmux.sh"]
+include = ["src/seatmux", "tests", "docs", ".github", ".gitignore", "README.md", "CONTRIBUTING.md", "LICENSE", "pyproject.toml", "uv.lock", "seatmux.sh"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

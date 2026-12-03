@@ -10,147 +10,244 @@
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
 
-[快速开始](#快速开始) · [界面预览](#界面预览) · [支持范围](#支持范围) · [命令行](#一条命令执行任务) · [安全边界](#安全边界)
+[快速开始](#快速开始) · [界面预览](#界面预览) · [支持范围](#支持范围) · [命令行](#命令行无头执行) · [安全机制](#安全机制)
 
 </div>
 
 ---
 
-SeatMux 让你在一个本机管理台中**按需登记账号、打开官方登录、查看配额、执行与取消任务**。也能给上层 Agent 一个统一的 JSON 命令入口。
+SeatMux 在本机提供一个统一入口，用来**登记多个官方 Agent CLI 账号、调起官方登录、刷新真实配额并执行/取消无头任务**，同时也提供给上层脚本或 Agent 调用的 JSON CLI。
 
-它运行你已安装的官方 CLI，**不把客户端变成反代，不接管 OAuth，不提取或搬运 token**。
+它直接调度你本机已安装的官方 CLI，**不做反代、不拦截 OAuth 回调，也不提取或搬运 token**。
 
 > [!IMPORTANT]
-> 当前是 **0.1 预览版，面向 Linux**。登记了适配入口，不等于每家服务都经过真实账号验收。请先阅读[支持范围](#支持范围)和[安全边界](#安全边界)。
+> 当前为 **0.1 预览版（面向 Linux）**，只支持 **Antigravity（`agy`）、Claude Code（`cc` / `claude`）、Codex**。安装、官方登录态、远程额度与真实任务成功分别显示，不把其中一项冒充全部验收；边界详见[支持范围](#支持范围)。
 >
-> Antigravity 官方 FAQ 对消费者订阅的第三方包装与自动账号轮换存在限制。使用官方 CLI 和 OS 隔离**不能消除条款风险，也不能保证不封号**。
+> 使用 Antigravity 等消费者订阅服务时请遵守厂商服务条款（如 [Antigravity FAQ](https://antigravity.google/docs/faq/) 对第三方包装与自动账号轮换的限制）。进程/目录隔离仅用于本机多账号边界，不改变厂商规则约束。
 
 ## 界面预览
 
-深炭灰、分组导航、紧凑卡片，也支持浅色主题与手机布局。以下预览使用本项目自建的合成测试账号，**不是生产账号或真实模型生成验收**。
+石墨灰 / 暖白双主题、并发任务工作台，以及适配手机的账号与历史记录视图。以下截图全部使用合成演示数据，不代表真实账号额度或厂商实机验收。
+
+![SeatMux 多任务工作台](docs/images/tasks-dark.png)
 
 ![SeatMux 官方登录页](docs/images/login-dark.png)
 
 <details>
-<summary>展开查看账号管理页</summary>
+<summary>展开查看账号、浅色主题与移动端</summary>
 
 ![SeatMux 账号管理页](docs/images/accounts-dark.png)
 
+![SeatMux 浅色任务工作台](docs/images/tasks-light.png)
+
+![SeatMux 手机运行记录](docs/images/history-mobile.png)
+
 </details>
 
-## 为什么用 SeatMux
+## 核心特性
 
-| 能力 | 实际做什么 |
+| 能力 | 说明 |
 | --- | --- |
-| **按需增加账号** | 没有固定槽位或数量上限，自动生成稳定 ID，支持中文名称、搜索、筛选与分页。 |
-| **官方登录入口** | 点击提供商卡片的“＋”登记账号，再明确进入本机官方 CLI 登录；网页不收认证信息。 |
-| **真实配额** | 使用官方 CLI 返回的数据，区分未知、查询失败、过期、忙碌和真实 0%，不把任务 token 当余额。 |
-| **统一无头执行** | 提供 Agent、模型、账号、工作区和 prompt，返回单个 JSON；也可在页面查看完整结果或取消。 |
-| **共享状态与并发控制** | Web 与 CLI 共用 SQLite 账号、配额和短事务租约，不建立两套选号器。 |
-| **可解释的失败** | 批量操作逐项显示结果；没有能力、缺认证或无可用额度时明确报错，不悄悄换入口或重放任务。 |
+| **按需管理多账号** | 不限槽位数量，自动生成稳定 ID，支持中文别名、搜索、筛选、分页与批量启停。 |
+| **原生官方登录** | 点击提供商卡片「＋」登记账号后，按 Agent 能力拉起官方终端、浏览器认证或本机配置页；Web 端不采集密码、验证码或 token。 |
+| **真实配额选路** | 当前由 Antigravity 官方 `/usage` 提供配额窗口选路，明确区分未知、失败、过期、忙碌与 0% 耗尽状态。 |
+| **并发工作台** | 默认同时运行 3 项 Web 任务，最多 32 项排队；可逐项取消、筛选状态、查看耗时、复制结果或复用本页输入。 |
+| **并行额度刷新** | 跨账号默认 3 路有界查询，显示逐项进度和部分失败；刷新时仍可导航、搜索并执行其他合法任务。 |
+| **统一无头执行** | 传入 Agent、模型、账号、工作区与 prompt 即可输出标准 JSON；Web 与 CLI 共享执行和额度操作层。 |
+| **状态共享与并发锁** | Web 与 CLI 共用同一份 SQLite 状态与短事务租约，保证并发调度一致。 |
+| **清晰失败语义** | 缺少隔离能力、未登录或无可用额度时直接报错返回，不静默回退宿主会话或重放有副作用的任务。 |
 
 ## 快速开始
 
-### 1. 准备环境
+### 1. 环境准备
 
-- Linux，已安装 **Git、Python 3.11+ 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)**。
-- 自行安装想使用的**官方 Agent CLI**。SeatMux 不下载厂商 CLI，也不隐式运行 `npx -y`。
-- Antigravity 独立账号还需要可用的 **bubblewrap / user namespace** 和官方 `agy`。Debian/Ubuntu 可自行安装 `bubblewrap`；若系统策略禁止 namespace，SeatMux 会拒绝隔离启动，不回退宿主账号。
-- 一键打开官方登录终端需要本机图形会话及 `xdg-terminal-exec`；没有桌面环境时会给出可复制的 CLI 登录命令。
+- **Linux**，已安装 **Git**、**Python 3.11+** 与 **[uv](https://docs.astral.sh/uv/getting-started/installation/)**。
+- 按需自行安装官方 Agent CLI（SeatMux 不代下载或隐式调用 `npx -y`）。
+- 使用 **Antigravity (`agy`)** 独立账号隔离时，需本机可用的 **`bubblewrap` (`bwrap`)** 与 user namespace。
+- Web 端一键打开登录终端需要桌面环境与 `xdg-terminal-exec`；无桌面环境（如 SSH 远程）时会展示可直接复制的 CLI 登录命令及官方指引。
 
-### 2. 拉取并启动
+### 2. 安装并启动
+
+推荐使用 uv 的隔离工具环境安装 Web extra；安装完成后，`seatmux` 不带子命令默认执行 `start`：
+
+```bash
+uv tool install 'seatmux[web] @ git+https://github.com/zhouguuyuan/SeatMux.git@main'
+seatmux start
+```
+
+从源码运行时，启动脚本会在首次运行同步锁定依赖；脚本本身也默认执行 `start`：
 
 ```bash
 git clone https://github.com/zhouguuyuan/SeatMux.git
 cd SeatMux
 ./seatmux.sh
+# 等价于：./seatmux.sh start
 ```
 
-首次运行安装 `uv.lock` 锁定的 Web 依赖，随后启动界面；以后同一条命令即可。启动脚本不自动下载 Python、浏览器或厂商 CLI，不自动创建账号、登录或提交模型任务。
-
-不使用启动脚本也可以：
+启动后会输出普通本机 URL，例如 `http://127.0.0.1:8765/`，并按需打开浏览器。管理台不使用管理 token；同一 URL 可在多个标签页使用，服务重启后仍可访问（端口未改变）。它只监听 loopback，不应暴露到公网。指定端口或前台无头启动：
 
 ```bash
-uv sync --frozen --extra web --no-dev
-.venv/bin/seatmux ui
+./seatmux.sh ui --port 0 --no-open
 ```
 
-终端会打印类似 `http://127.0.0.1:8765/#token=…` 的**本次会话管理链接**并尝试打开浏览器。只绑定本机 loopback；链接不是 OAuth token，不要分享。页面读取管理令牌后会清理地址栏。
+`ui --port 0` 由系统选择空闲端口，终端会打印实际 URL；需要固定 URL、跨重启使用时请使用固定端口。
+
+### 3. 添加并使用第一个账号
+
+1. 在 **官方登录** 页点击对应 Agent 卡片的 **＋**，填写备注名称，创建独立 OAuth 账号（`managed`）。
+2. 点击 **官方登录**，按弹出的官方 CLI 终端或浏览器流程完成授权。
+3. 支持配额查询的 Agent 可在 **配额管理** 刷新剩余窗口。
+4. 前往 **任务运行** 选择账号（或 `auto`）、模型 ID 与项目工作区，即可提交任务。
+
+已有账号支持随时改名、启停或移除登记（移除仅删本地登记记录，保留官方凭证目录，不会主动执行 logout）。
+
+## 官方登录态验证
+
+登录和验证均委托三家本机官方 CLI，不读取或搬运认证文件：
 
 ```bash
-# 不自动打开浏览器；端口占用时可另选端口。
-./seatmux.sh ui --port 8766 --no-open
+./seatmux.sh doctor --json                     # 只检测三家安装与版本
+./seatmux.sh accounts verify <账号ID> --json     # 检查明确账号，不生成内容
+./seatmux.sh accounts list --json               # 查看共享验证摘要
 ```
 
-### 3. 使用你的第一个账号
+在 **官方登录 / Agent 能力** 页点击“检测本机 CLI”；在 **账号管理** 点击“验证登录态”，检查进入可取消的任务队列。登录进程成功退出后也会核验一次；打开终端或授权页本身不表示登录成功。
 
-1. 打开 **官方登录**，点击对应 Agent 卡片的 **＋**。
-2. 输入显示名称，确认账号模式；不支持独立隔离时不会默默改成默认会话。
-3. 创建后点击 **官方登录**，由你在官方 CLI 的终端／浏览器流程中完成认证。
-4. 回到 **配额管理**，明确点击刷新。查询成功代表最近访问可用，**不代表已核实 Google 邮箱身份**。
-5. 在 **任务运行** 选择账号、实际模型 ID 与工作区，明确提交任务。
+- **CC**：只接受独立 `CLAUDE_CONFIG_DIR` 的官方 `claude.ai` 订阅 OAuth、first-party provider 与匹配的 profile；API key、helper、Console/第三方和环境 token 注入均不接受。
+- **Codex**：只接受独立 `CODEX_HOME` 的官方 ChatGPT 登录；执行忽略用户 provider 配置、固定官方 provider，不转发可能含掩码密钥的原始状态输出。
+- **agy**：官方 ACP 明确选择 `oauth-personal`，在同一进程认证成功后才发送任务；不选择 API/ADC/Cloud 企业按量路径，不使用额外 credits。`/usage` 只用于额度观测，不再作为 OAuth 类型证明。只有 weekly 窗口时保留真实数据，缺失 5h 显示未知，不参与自动额度选路。
+- 每次执行在交付业务 prompt 前重新检查实际 OAuth；未知、非 OAuth 或配置冲突会阻止任务，不静默换账号或回退 API。`--allow-env` 不再允许放行认证变量。
+- 验证摘要只保存状态、策略、检查时间、方式、退出码与安全错误；5 分钟后显示过期。它只用于展示，不作为任务执行许可证。旧策略成功需重新核验，旧 API 结果不能显示为可用 OAuth。
+- 本地 CLI 报告已登录不证明远程凭据仍有效、账号身份归属或真实生成成功。能力页的“最近任务成功”来自运行摘要并附时间，不是永久认证保证；CC/Codex 不伪造剩余额度。
+- 旧版本退出支持的 Agent 登记和历史保留可读，凭据不删除；不能再新增、登录或执行这些入口。`cc` 是 `claude` 的别名，不创建第二类账号。
 
-账号按需继续添加。已有账号可改名、启停或移除登记；**移除要确认、忙碌时拒绝、官方凭证保留，不会 logout**。
+## 并发、额度与任务生命周期
 
-## 更新、停止与数据位置
+- **Web 运行槽位**：任务执行与额度刷新最多同时运行 3 项 job，额外请求进入最多 32 项的 FIFO 等待队列。等待项不持有账号租约；满队列返回 `queue_full`，不会无限创建进程。
+- **额度子进程预算**：一个 Web 服务内的所有手动/自动刷新共享最多 3 路查询；单次 CLI 刷新也默认 3 路。相同账号、相同配额组的同时查询会合并；取消一名消费者不打断其他仍在等待的任务。
+- **账号独占仍然有效**：跨账号可以并行，但同一账号受 `max_parallel` 与 SQLite 原子租约约束。三家 OAuth profile 均固定为 1；额度探测、认证和执行仍需竞争该账号的租约。忙碌时跳过本次探测，保留上次真实快照，不把“未查询”写成 0%。
+- **排队不是自动重试**：队列只等待本服务的运行槽位，不会等待所有进程中的账号空闲。开始后账号忙碌或没有合格额度会明确失败；有副作用的任务不会静默换账号或重放。
+- **取消与关闭**：可以取消排队项和运行项；关闭网页不停止任务，停止服务会取消该服务的任务并回收自有进程。已开始的执行取消后保留摘要；未开始的排队取消不伪造执行记录。
+- **结果与隐私**：完整结果只在当前服务内存中保留最近 20 个完成项，运行项和等待项不被淘汰；持久历史不含 prompt/response，重启不恢复或自动重放任务。“复用输入”只使用当前页面内存，填回表单后仍需主动提交。
+
+这些并发预算是**每个服务/CLI 进程**的上限，不是整机限流器；跨进程的账号独占由共享 SQLite 租约保证。其他同机客户端提交的任务会在页面低频同步，活跃时提高刷新频率；隐藏页面暂停轮询，后台执行不受影响。
+
+## 本机服务命令
+
+`seatmux`（或源码目录中的 `./seatmux.sh`）不带子命令默认执行 `start`。服务模式使用 systemd user unit；没有 systemd user manager 时，改用前台 `ui`。
 
 ```bash
-# 先等待正在执行的任务结束，再在运行终端按 Ctrl+C。
-git pull --ff-only
-./seatmux.sh
+seatmux start                         # 启动；默认端口 8765，并尝试打开浏览器
+seatmux start --port 8766 --no-open   # 固定端口启动且不打开浏览器
+seatmux stop
+seatmux restart --no-open
+seatmux status
+seatmux status --json                 # 单行 JSON，适合脚本读取
+seatmux logs                          # 查看最近 100 条服务日志
+seatmux logs -f                       # 实时跟踪日志，Ctrl-C 结束查看
+seatmux open                          # 打开已运行服务的普通 URL
+
+seatmux autostart enable
+seatmux autostart disable
+seatmux autostart status
+seatmux autostart enable --linger     # 明确授权后才请求 loginctl enable-linger
 ```
 
-启动脚本按新锁文件同步本项目依赖。源码和账号数据分离：更新代码不删除或搬迁登录态。
+`seatmux start` / `restart` 的服务端口必须是 `1–65535`；只有前台 `seatmux ui --port 0 --no-open` 支持让系统选择空闲端口。日志使用系统 journal；`seatmux logs -f` 持续输出，不把跟踪内容累积到内存。
 
-| 内容 | 默认位置／行为 |
+`autostart status` 只表示 unit 是否已启用，不等于已经验证过开机启动；`--linger` 会让用户服务在未登录时也能启动，必须由用户显式授权。管理台可被同机其他程序访问，因此“仅 loopback”不是同机进程之间的安全边界；不应通过反向代理或防火墙规则把它暴露到公网。
+
+## 更新、恢复与数据目录
+
+更新只针对当前安装方式，不会自动重启服务：
+
+```bash
+# 源码安装：工作树有修改时会拒绝更新；随后仅允许快进拉取并同步锁定依赖
+./seatmux.sh update
+
+# uv tool 安装：更新工具包（也可直接执行下一行）
+seatmux update
+uv tool upgrade seatmux
+
+# 更新完成后必须显式重启
+seatmux restart --no-open
+```
+
+源码更新固定执行 `git pull --ff-only` 与 `uv sync`；源码工作树 dirty 时直接拒绝，不会覆盖本地修改。`uv tool upgrade seatmux` 只适用于 uv tool 安装，不会替代源码 checkout 的更新。遇到短暂启动故障时，先查看 `seatmux status --json` 和 `seatmux logs`，再执行 `seatmux restart --no-open`；systemd unit 自带失败重启策略，但这不代替人工检查日志。
+
+如果目标 user unit 已存在且不是 SeatMux 生成的 unit，`start` 默认拒绝覆盖；只有同时明确提供 `--adopt --home PATH --port PORT` 才会接管，并把原 unit 保存为相邻的 `.seatmux-backup*` 文件。需要回滚时先停止服务，将对应备份恢复为原 unit 文件，再执行 `systemctl --user daemon-reload` 和 `systemctl --user start seatmux-local.service`；不要删除备份，直到原服务恢复确认。
+
+源码与账号状态完全分离，升级代码不会影响已有登录态：
+
+| 项目 | 默认位置与说明 |
 | --- | --- |
-| 账号状态 | `$XDG_DATA_HOME/seatmux`，未设置时为 `~/.local/share/seatmux`。 |
-| 修改状态根 | `SEATMUX_HOME` 或全局参数 `--home PATH`，例如 `./seatmux.sh --home /private/seatmux ui`。 |
-| 官方凭证 | managed profile 可能包含官方 CLI 自己保存的认证文件，**整个状态目录都是敏感目录**。 |
-| 任务正文 | 完整结果只在本次服务内存中保留最近 20 项，不新增落盘；重启后无法从摘要恢复正文。 |
-| 关闭标签页 | 任务继续运行；退出 UI 服务会取消并回收它自己启动的任务，不强行关闭你的官方登录终端。 |
-| 卸载 | 停止服务后移除源码／本项目虚拟环境即可；不会自动删除官方账号数据。 |
-
-不要打包分享状态根或 profile，不要把它们提交到 GitHub。源码仓库不含任何用户认证信息。
+| **状态根目录** | `$XDG_DATA_HOME/seatmux`（默认 `~/.local/share/seatmux`），可通过 `SEATMUX_HOME` 或 `--home PATH` 指定。 |
+| **认证数据** | 隔离账号（`managed`）的认证文件存放在状态目录下的 `profiles/` 中，请妥善保管，切勿打包分享或提交到 Git。 |
+| **任务记录** | 任务摘要落盘于 SQLite；完整输出正文仅在当次 UI 服务内存中保留最近 20 条。 |
+| **退出行为** | 关闭浏览器标签页不影响后台任务；停止 UI 服务会取消并回收该服务启动的任务。 |
 
 ## 支持范围
 
-**“有入口”“支持独立认证”“已做真实生成验收”是三件不同的事。**
+产品公开入口固定为三家；不因 PATH 中安装了其他 CLI 就自动扩大支持范围：
 
-| Agent | 执行方式 | 账号边界 | 剩余额度 |
+| Agent | 执行方式 | 账号隔离模式 | 官方配额查询 |
 | --- | --- | --- | --- |
-| Antigravity | 官方原生 print JSON | Linux/bwrap managed，或显式 current | 官方 `/usage`，Gemini／3p |
-| Claude Code | 官方原生 print JSON | `CLAUDE_CONFIG_DIR`，或 current | 未知，需指定账号执行 |
-| Codex | 官方原生 exec JSONL | `CODEX_HOME`，或 current | 未知，需指定账号执行 |
-| Gemini CLI、Cursor、Amp | 官方原生 print/exec | 当前仅 current | 未知 |
-| Copilot、OpenCode、Qwen、Kimi、Droid、Goose、Kilo、DeepSeek Harness | 官方 ACP stdio + 官方 Python SDK | 当前仅 current | 未知 |
+| **Antigravity (`agy`)** | 官方 ACP + personal OAuth | Linux `bwrap` 隔离（`managed`） | 支持（`/usage`，区分 `gemini` / `3p`） |
+| **Claude Code（`cc` / `claude`）** | 原生 print JSON | `CLAUDE_CONFIG_DIR`（`managed`） | 暂不支持（需显式指定账号） |
+| **Codex** | 原生 exec JSONL | `CODEX_HOME`（`managed`） | 暂不支持（需显式指定账号） |
 
-共登记 14 个适配入口，**不代表 14 家真实任务全部验收**。系统页和能力页不会把“存在命令／配置目录”冒充“认证成功”。
+这里的“支持”表示入口适配与隔离边界，不表示每个真实账号、模型或 CLI 版本均已验收。登录交互分为两类：
 
-当前已在 `agy 1.5.20` 验证：空隔离环境不能复用宿主登录；用户完成两个官方登录后，A→B→A 三个新进程均能查询官方配额。这只证明各 profile 登录态可分别持久化，**不同 Google 身份、真实模型生成与其他厂商账号仍须各自验证**。
+- **浏览器认证**：Claude Code、Codex。SeatMux 只委托官方 CLI，并把通过校验的官方授权 URL 交给浏览器；不伪造 OAuth、不接收密码、验证码、token 或 OAuth code。
+- **官方终端 / TUI**：Antigravity；CC/Codex 也保留终端回退。必要确认和认证输入只在官方 CLI 中完成，凭据不搬运到 SeatMux。
+
+Web 登录会话只在当前 UI 服务内存中保留；管理台本身使用普通 loopback URL，可跨标签页访问，服务重启后也可重新打开同一固定端口。
+
+可通过以下命令查看本地环境与各 CLI 的安装检测状态：
 
 ```bash
 ./seatmux.sh agents list --json
 ./seatmux.sh doctor --agent agy --json
 ```
 
-`doctor` 只做安装／版本等诊断，不自动登录或执行真实生成。
+### 各 Agent 官方登录与配置入口
 
-## 一条命令执行任务
+创建账号后运行 `./seatmux.sh accounts login <账号ID>`（或在界面点击 **官方登录**），SeatMux 会按下方映射拉起对应官方认证流程：
+
+| Agent | 委托的官方命令 | 认证方式说明 |
+| --- | --- | --- |
+| **Claude Code** | `claude auth login --claudeai` | 独立 profile 的官方订阅 OAuth，不使用 Console API 计费 |
+| **Codex** | `codex login` | 独立 profile 的官方 ChatGPT OAuth |
+| **Antigravity** | `agy acp --login` | 使用 SeatMux 私有沙箱保留官方登录流程与认证持久化 |
+
+只支持独立 `managed` OAuth profile。旧 `current` 登记与历史保留可读，但不再登录、查询或执行；不会修改宿主凭据或复制 token。请创建新 OAuth 账号，在官方页面重新授权：
 
 ```bash
-./seatmux.sh run --agent codex --account coding1 --model MODEL_ID \
-  --prompt "分析项目，不修改文件" --cwd /path/to/project --timeout 120 --json
+./seatmux.sh accounts add --agent cc --name cc-oauth
+./seatmux.sh accounts login cc-oauth
+./seatmux.sh accounts verify cc-oauth --json
+# Codex / agy 分别替换 --agent 为 codex / agy，使用各自独立账号名。
 ```
 
-先通过界面创建并登录 `coding1`，或通过 CLI：
+`oauth_profile_required`：新建独立账号；`auth_mode_forbidden`：认证不是允许的用户 OAuth；`oauth_config_conflict`：独立 profile 有 API/provider/ADC 或额外 credits 配置，需要修正普通配置后重验。缺登录时只在官方界面授权，勿粘贴 token/code 到 SeatMux。
+
+> 已针对 `agy 1.5.20` 验证 Antigravity managed 隔离账号的登录持久化与 `A → B → A` 跨进程配额查询路径；这不代表其他 Agent、其他版本或全部真实账号任务已验收。
+
+## 命令行无头执行
+
+除了 Web 管理台，SeatMux 也可以直接作为上层 Agent 或自动化脚本的统一执行入口：
 
 ```bash
+# 添加并登录账号
 ./seatmux.sh accounts add --agent codex --name coding1 --label "工作账号"
 ./seatmux.sh accounts login coding1
+
+# 指定账号运行任务（返回单个 JSON）
+./seatmux.sh run --agent codex --account coding1 --model MODEL_ID \
+  --prompt "分析项目结构，不修改文件" --cwd /path/to/project --timeout 120 --json
 ```
 
-对于有官方真实配额的 Antigravity：
+对于支持配额选路的 Antigravity，可以使用 `--account auto` 自动挑选余量充足的可用账号：
 
 ```bash
 ./seatmux.sh quota refresh --agent agy --group gemini --json
@@ -158,73 +255,66 @@ git pull --ff-only
   --prompt-file task.txt --cwd /path/to/project --json
 ```
 
-- 也支持 stdin，`--prompt`／`--prompt-file`／stdin 为互斥输入方式。
-- Gemini 模型对应 `gemini` 组，Claude/GPT 对应 `3p`；以五小时和每周窗口中较小的剩余比例选路。
-- `auto` 只选择启用、额度已知且未过期、有并发空位的账号。未知额度不伪造成满额；没有官方额度接口的 Agent 请明确指定账号。
-- 默认每账号一个任务；Antigravity managed 固定为 1，login/quota/run 共用占用，防止原生认证文件撞写。
-- **任务开始后不会自动换账号重放**，避免重复改文件或造成其它副作用。
-- stdout 只输出单个 JSON（交互登录除外），保留 `response`、`usage`、错误分类和原生退出码；未知费用不填成 0。
-- 成功退出码 0，失败 1，参数错误 2，缺少程序 69，用户取消 130。
+执行规则说明：
+- **输入方式**：`--prompt`、`--prompt-file` 与 `stdin` 三者互斥。
+- **配额组路由**：Antigravity 中 `gemini*` 模型归入 `gemini` 组，`claude*` / `gpt*` 归入 `3p` 组；按「5 小时窗口与每周窗口中的较小剩余比例」择优选号。
+- **并发与故障保护**：默认单账号并发为 1（Antigravity `managed` 锁定为 1，防止认证文件撞写）；任务一旦启动不会中途换号重放，避免对工作区产生重复副作用。
+- **标准返回**：`stdout` 仅输出单个 JSON（包含 `response`、`usage`、结构化 `error` 与 `native_exit_code`）。退出码：`0` 成功、`1` 任务失败、`2` 参数错误、`69` 缺少官方 CLI、`130` 用户取消。
 
 > [!NOTE]
-> `agy 1.5.20` 的 print 调用需要将任务文本放进 argv；即使你从文件／stdin 输入，任务仍可能出现在 agy 子进程参数中。不要把密码或 token 放进任务。
+> `agy 1.5.20` 的 print 模式要求将任务文本作为命令行参数传入，因此即使通过 `--prompt-file` 或 `stdin` 传参，提示词仍会出现在子进程 `argv` 中，请勿在任务正文中直接粘贴密码或密钥。
 
-## 安全边界
+## 安全机制
 
-### 官方认证，不自建 OAuth
+### 进程与凭证隔离
 
-Antigravity managed 调用隔离环境中的官方 `agy acp --login`；认证输入输出直接交给原生终端。Web 不接收密码、OAuth code、token 或回调，不读取／复制官方凭证，不改机器码或系统 keyring。
+- **Antigravity (`managed`)**：仅靠修改 `HOME` 无法隔离系统 keyring（参见 [Antigravity issue #1610](https://github.com/google-antigravity/antigravity-cli/issues/1610)）。SeatMux 通过 Linux `bubblewrap` 隔离 `HOME`、XDG 目录、临时目录与 D-Bus 会话总线，不转发宿主浏览器或 keyring，确保登录、查配额与执行在同一隔离沙箱中运行；若系统禁用 user namespace 则直接拒绝启动，绝不悄悄回退宿主账号。
+- **Claude / Codex (`managed`)**：分别通过官方环境变量 `CLAUDE_CONFIG_DIR` 与 `CODEX_HOME` 隔离配置目录。
+- **目录权限**：profile 目录强制 `0700`，隔离子进程使用 `umask 0077`。
 
-仅更换 HOME 不足以隔离 keyring，参见 [Antigravity issue #1610](https://github.com/google-antigravity/antigravity-cli/issues/1610)。SeatMux 的 Linux/bwrap 路径隔离 HOME、XDG、临时目录和会话总线，不转发宿主浏览器/keyring；同一隔离器用于登录、配额和执行。缺隔离能力就失败，不隐式回退。
+### 本机 Web 接口防护
 
-官方 CLI 在无 Secret Service 时可能采用文件型凭证存储；profile 目录 0700、隔离子进程 umask 0077，**不承诺系统 keyring 级别加密**。没有可靠身份回读时始终标记“身份未核实”。
+- 服务仅监听 `127.0.0.1`，使用普通 URL，不生成或要求管理 token；校验 `Host`、`Origin` 与请求头，拒绝跨站浏览器请求。无跨域、通用 shell 执行或任意文件读取接口。
+- 同机其他程序只要能访问该 loopback 端口即可调用管理 API；因此它不是同机进程隔离或凭据安全边界，绝不能暴露到公网。
+- 启用严格 CSP 与纯文本 DOM 渲染，防止任务输出 XSS。
+- 默认剥离其他账号认证环境变量与第三方端点覆盖变量，仅保留正常 HTTP(S) 出口代理。
+- 禁止将 SeatMux 状态目录、profile、宿主凭证目录或系统根目录选作任务工作区。
 
-### 本机管理接口
+> 上述隔离用于保护各账号认证状态不互相串写；执行任务时官方 CLI 仍具备对应工作区读写权限，请注意核查任务内容。
 
-- 只监听 `127.0.0.1`，每次启动生成临时管理令牌。
-- 校验 Host、Origin 和 API 请求头；无跨域、通用 shell、任意文件读取或凭证导入接口。
-- CSP 与纯文本 DOM 渲染，账号名和任务输出不会成为 HTML。
-- 不默认继承其它账号的认证变量或第三方模型端点覆盖；正常 HTTP(S) 出口代理可以保留。
-- 工作区不能与 SeatMux 状态／任何账号 profile、宿主凭证目录或保留系统路径交叠。应选择项目目录，不要选择整个 HOME 或根目录。
-- `current` 是明确沿用默认会话，**不是独立账号隔离**，同一 Agent 只能登记一个 current 别名。
+## 开发与测试
 
-此隔离边界保护可信官方 CLI 的认证存储，不是运行恶意代码的完整沙箱。任务具备其工作区权限，仍要审查你交给 Agent 的操作。
-
-### 服务条款与费用
-
-请遵守各厂商条款。尤其 [Antigravity 官方 FAQ](https://antigravity.google/docs/faq/) 对消费者计划的第三方 coding-agent 包装及自动账号轮换存在限制。SeatMux **不承诺安全绕封，不绕过风控，不自动启用收费 API、付费 fallback 或 overage**。
-
-## 开发与验证
+技术栈为 Python 3.11+、SQLite、FastAPI / Uvicorn 与原生 HTML/CSS/JavaScript（纯 CLI 模式无需加载 Web 依赖，无 Node 构建链）。
 
 ```bash
 uv sync --frozen --extra web
-mkdir -p .tmp
-export TMPDIR="$(mktemp -d "$PWD/.tmp/pytest.XXXXXX")"
-
-# 分批运行，每批不超过三个文件。
-.venv/bin/pytest -q tests/test_history.py tests/test_store.py tests/test_web.py
-.venv/bin/pytest -q tests/test_dynamic_accounts.py tests/test_cli.py
-.venv/bin/pytest -q tests/test_selector.py tests/test_lifecycle.py tests/test_native.py
-.venv/bin/pytest -q tests/test_agy_isolation.py tests/test_agy_integration.py tests/test_acp.py
 .venv/bin/ruff check src tests
+bash -n seatmux.sh
 node --check src/seatmux/static/app.js
+# 测试状态必须位于凭证目录之外；部分 Agent 环境会把 TMPDIR 指向受保护目录
+export TMPDIR=/tmp
+# 按批验证，避免一次启动整个测试库
+.venv/bin/pytest -q tests/test_operations.py tests/test_jobs.py tests/test_verification.py
+.venv/bin/pytest -q tests/test_web.py
+.venv/bin/pytest -q tests/test_login.py tests/test_browser_login.py
+.venv/bin/pytest -q tests/test_service.py tests/test_launcher.py tests/test_cli.py
+.venv/bin/pytest -q tests/test_history.py tests/test_store.py tests/test_dynamic_accounts.py
+.venv/bin/pytest -q tests/test_lifecycle.py tests/test_native.py tests/test_selector.py
+.venv/bin/pytest -q tests/test_agy_isolation.py tests/test_agy_integration.py tests/test_acp.py
 
-# 使用你已有的Chromium；全新临时profile，不访问默认浏览器账号。
-SEATMUX_BROWSER=/path/to/chromium .venv/bin/pytest -q tests/test_browser.py
+# 可选：指定本机 Chromium，使用临时 profile，不影响日常浏览器数据
+SEATMUX_BROWSER=/path/to/chromium .venv/bin/pytest -q tests/test_browser.py tests/test_browser_concurrency.py
+# 可选：设置 SEATMUX_SCREENSHOTS=/path/to/output 保留多任务流程的截图
 ```
 
-测试使用临时状态、合成配额和真实运行的 fake native/ACP 子进程，**不会登录真实厂商或调用真实模型**。浏览器验收覆盖八页导航、动态添加第六个账号、搜索分页和批量操作、配额、结果、取消及移动布局。CI 运行基础 fake 测试，不自动下载浏览器。
-
-技术栈：Python、SQLite、FastAPI／Uvicorn、原生 HTML/CSS/JavaScript；无 Node 构建链、Docker 或远程 CDN 依赖。Web 为可选 extra，纯 CLI 不强制加载 Web 框架。
+测试套件使用临时状态目录与本地 fake CLI 进程，不会连接真实厂商接口或消耗模型额度。多任务浏览器流程还会验证排队取消、额度中间进度、复制/复用、慢请求不重叠和手机键盘交互。CI 单独安装 Chromium 并运行这两个浏览器测试；本地不会隐式下载浏览器。开发约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 贡献与反馈
 
-欢迎通过 [Issues](https://github.com/zhouguuyuan/SeatMux/issues) 报告问题或提交 PR。请说明操作系统、SeatMux／官方 CLI 版本、脱敏后的命令和错误；**不要上传 profile、账号数据库、token、完整认证日志或私有任务正文**。
-
-新增适配应同时说明执行入口、认证隔离边界、配额来源和实际验证范围；不把 SDK 事件、命令存在或配置目录差异当成真实账号验收。
+欢迎在 [Issues](https://github.com/zhouguuyuan/SeatMux/issues) 提交问题或 PR。反馈 Bug 时请附上操作系统、SeatMux 与官方 CLI 版本以及脱敏后的报错信息，**切勿上传 profile、账号数据库或任何凭据**。
 
 ## License
 
-[MIT](LICENSE) © SeatMux contributors。
+[MIT](LICENSE) © SeatMux contributors
 
-界面布局参考 CPA 管理台的功能分区与视觉风格，代码按 SeatMux 的官方 CLI 架构独立实现；本项目不是 CPA 或任一 Agent 厂商的官方产品，不代表它们背书。
+界面分区与视觉风格参考了 CPA 管理台，内部架构围绕官方 CLI 独立实现；本项目与各 Agent 厂商或 CPA 均无官方关联。

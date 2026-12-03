@@ -27,6 +27,26 @@ async def test_cpa_navigation_accounts_and_native_tasks(tmp_path):
     home = tmp_path / "state"
     workspace = tmp_path / "workspace"
     workspace.mkdir()
+    # 登录页面仅解析自建 stub，不启动真实客户端、桌面终端或浏览器认证。
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    for name in ("qwen", "dsh"):
+        stub = binaries / name
+        stub.write_text("#!/bin/sh\nexit 97\n")
+        stub.chmod(0o700)
+    auth_url = "https://auth.openai.com/oauth/authorize?state=synthetic-browser-test"
+    stub = binaries / "codex"
+    stub.write_text(
+        f"#!{sys.executable}\nimport os, subprocess, time\n"
+        f"subprocess.run([os.environ['BROWSER'], {auth_url!r}], check=True)\n"
+        "time.sleep(30)\n"
+    )
+    stub.chmod(0o700)
+    env = {k: v for k, v in os.environ.items() if k not in {
+        "DISPLAY", "WAYLAND_DISPLAY", "CLAUDE_CONFIG_DIR", "CODEX_HOME"}}
+    env["HOME"] = str(tmp_path / "user-home")
+    env["XDG_CONFIG_HOME"] = str(tmp_path / "config")
+    env["PATH"] = f"{binaries}{os.pathsep}{env.get('PATH', '')}"
     server = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
@@ -40,6 +60,7 @@ async def test_cpa_navigation_accounts_and_native_tasks(tmp_path):
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         start_new_session=True,
+        env=env,
     )
     stderr_task = asyncio.create_task(server.stderr.read())
     browser = None
@@ -47,7 +68,7 @@ async def test_cpa_navigation_accounts_and_native_tasks(tmp_path):
         line = (await asyncio.wait_for(server.stdout.readline(), 10)).decode()
         assert "http://127.0.0.1:" in line, line
         url = line[line.index("http://127.0.0.1:") :].strip()
-        token = url.split("#token=", 1)[1]
+        assert "#token=" not in url
         errors = []
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch(
@@ -58,7 +79,7 @@ async def test_cpa_navigation_accounts_and_native_tasks(tmp_path):
             page.on("pageerror", lambda error: errors.append(str(error)))
             await page.goto(url)
             await expect(page.locator("#view-overview")).to_be_visible()
-            assert token not in page.url and "#token=" not in page.url
+            assert "#token=" not in page.url
             assert not await page.locator("#auth-warning").is_visible()
 
             async def navigate(name):
@@ -108,6 +129,40 @@ async def test_cpa_navigation_accounts_and_native_tasks(tmp_path):
             finally:
                 store.close()
 
+            # 点击同步预开授权窗口；官方 CLI 的浏览器 helper 将地址交还前端。
+            await page.context.route("https://auth.openai.com/**", lambda route: route.fulfill(
+                content_type="text/html", body="<title>合成官方授权页</title>仅测试，不包含认证"))
+            async with page.context.expect_page() as popup_event:
+                await page.locator("#login-next-action").click()
+            popup = await popup_event.value
+            await popup.wait_for_url(auth_url)
+            assert await popup.evaluate("window.opener === null")
+            await expect(page.locator("#auth-link")).to_have_attribute("href", auth_url)
+            await page.locator("#login-cancel").click()
+            await expect(page.locator("#login-status")).to_contain_text("已取消")
+            await popup.close()
+            await page.locator("#command-dialog .close-button").click()
+
+            # 弹窗受阻仍有可点击授权链接，不要求复制命令。
+            await page.evaluate("window.__testOpen = window.open; window.open = () => null")
+            await page.locator("#login-next-action").click()
+            await expect(page.locator("#auth-link")).to_be_visible()
+            await expect(page.locator("#login-status")).to_contain_text("阻止")
+            async with page.context.expect_page() as fallback_event:
+                await page.locator("#auth-link").click()
+            fallback = await fallback_event.value
+            await fallback.wait_for_url(auth_url)
+            await page.locator("#login-cancel").click()
+            await expect(page.locator("#login-status")).to_contain_text("已取消")
+            await fallback.close()
+            await page.locator("#command-dialog .close-button").click()
+            await page.evaluate("window.open = window.__testOpen; delete window.__testOpen")
+            store = Store(home)
+            try:
+                assert not store.inflight()
+            finally:
+                store.close()
+
             await navigate("accounts")
             await page.locator("#account-search").fill("界面账号 6")
             await expect(page.locator("#view-accounts .account-card")).to_have_count(1)
@@ -140,8 +195,8 @@ async def test_cpa_navigation_accounts_and_native_tasks(tmp_path):
             await expect(page.locator("#account-grid")).to_have_class("account-grid list-view")
             await page.locator("#accounts-card-view").click()
             await navigate("login")
-            await page.locator('#view-login [data-agent="gemini"] .provider-add').click()
-            await expect(page.locator("#account-mode")).to_have_value("")
+            await page.locator('#view-login [data-agent="claude"] .provider-add').click()
+            await expect(page.locator("#account-mode")).to_have_value("managed")
             await page.locator("#account-dialog .close-button").click()
 
             await navigate("run")
@@ -156,37 +211,46 @@ async def test_cpa_navigation_accounts_and_native_tasks(tmp_path):
             # 模拟官方CLI仅作用于临时数据库，浏览器不能提交任意binary。
             binary = tmp_path / "synthetic-agy"
             binary.write_text(
-                f"#!{sys.executable}\n"
+                "#!/usr/bin/python3\n"
                 + """
 import json, os, sys, time
 from pathlib import Path
 if '/usage' in sys.argv:
-    if Path(__file__).with_name('quota-fail').exists():
+    if (Path.home()/'quota-fail').exists():
         print('Authentication required', file=sys.stderr)
         raise SystemExit(1)
     groups={f'{group}-{window}': {'remaining_fraction': value}
             for group in ('gemini','3p') for window,value in (('5h',.42),('weekly',0))}
     print(json.dumps({'status':'SUCCESS','command':{'name':'usage','data':{'groups':groups}}}))
     raise SystemExit(0)
-prompt=next((a.split('=',1)[1] for a in sys.argv if a.startswith('--print=')), '')
-if prompt=='SLOW':
-    Path('native-pid').write_text(str(os.getpid()))
-    time.sleep(30)
-print(json.dumps({'status':'SUCCESS','response':'浏览器夹具：'+prompt}))
+def reply(ident,value):
+    print(json.dumps({'jsonrpc':'2.0','id':ident,'result':value}),flush=True)
+for line in sys.stdin:
+    r=json.loads(line); m=r.get('method'); ident=r.get('id'); value={}
+    if ident is None: continue
+    if m=='initialize':
+        value={'protocolVersion':1,'agentCapabilities':{},'authMethods':[{'id':'oauth-personal','name':'Google'}]}
+    elif m=='session/new':
+        value={'sessionId':'fixture','configOptions':[{'id':'model','name':'Model','category':'model','type':'select','currentValue':'gemini-synthetic','options':[{'value':'gemini-synthetic','name':'Gemini'}]}]}
+    elif m=='session/set_config_option': value={'configOptions':[]}
+    elif m=='session/prompt':
+        prompt=r['params']['prompt'][0]['text']
+        if prompt=='SLOW':
+            Path('native-pid').write_text(str(os.getpid()))
+            time.sleep(30)
+        print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'fixture','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'浏览器夹具：'+prompt}}}}),flush=True)
+        value={'stopReason':'end_turn'}
+    reply(ident,value)
 """
             )
             binary.chmod(0o700)
             store = Store(home)
             try:
-                store.add_account(
-                    Account(
-                        "fixture",
-                        "antigravity",
-                        executable=str(binary),
-                        mode="current",
-                        label="合成测试 CLI",
-                    )
-                )
+                from seatmux.adapters.agy_isolation import validate_profile
+                account = Account('fixture','antigravity',profile=str(home / 'profiles' / 'fixture'),
+                                  executable=str(binary),label='合成测试 CLI')
+                store.add_account(account)
+                validate_profile(account,home,create=True)
                 store.save_quota(
                     QuotaSnapshot(
                         "fixture",
@@ -251,12 +315,17 @@ print(json.dumps({'status':'SUCCESS','response':'浏览器夹具：'+prompt}))
                     break
                 await asyncio.sleep(0.02)
             assert (workspace / "native-pid").exists()
-            native_pid = int((workspace / "native-pid").read_text())
+            # 沙箱内PID不是宿主PID；从本测试服务的直属子进程获取真实监督PID。
+            native_pids = [int(pid) for pid in Path(
+                f'/proc/{server.pid}/task/{server.pid}/children'
+            ).read_text().split()]
+            assert native_pids
             store = Store(home)
             try:
                 removable = next(a for a in store.accounts() if a.agent == "codex")
                 marker = Path(removable.profile) / "synthetic-not-credentials"
-                marker.parent.mkdir(parents=True)
+                # 官方认证可能已经创建该独立profile，夹具只追加保留标记。
+                marker.parent.mkdir(parents=True, exist_ok=True)
                 marker.write_text("preserve")
             finally:
                 store.close()
@@ -277,14 +346,14 @@ print(json.dumps({'status':'SUCCESS','response':'浏览器夹具：'+prompt}))
             latest = page.locator("#view-run .job-card").filter(has_text="运行任务").first
             await latest.locator(".cancel-job").click()
             await expect(latest.locator(".cancel-job")).not_to_be_visible()
-            assert not Path(f"/proc/{native_pid}").exists()
+            assert all(not Path(f'/proc/{pid}').exists() for pid in native_pids)
             store = Store(home)
             try:
                 assert not store.inflight()
             finally:
                 store.close()
             await navigate("quota")
-            (tmp_path / "quota-fail").touch()
+            (home / 'profiles' / 'fixture' / 'quota-fail').touch()
             await page.locator('#view-quota [data-account="fixture"] .refresh-action').click()
             await expect(page.locator('#view-quota [data-account="fixture"]')).to_contain_text(
                 "需要登录", timeout=10000
@@ -314,12 +383,38 @@ print(json.dumps({'status':'SUCCESS','response':'浏览器夹具：'+prompt}))
             )
             assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert not errors, errors
-            # 畸形启动fragment必须给出可恢复提示，而不是让整个应用崩溃。
+            # 全新浏览器上下文直接访问普通端口，不需要会话链接或保存令牌。
             isolated = await browser.new_context()
             bad_page = await isolated.new_page()
             bad_page.on("pageerror", lambda error: errors.append(str(error)))
-            await bad_page.goto(url.split("/#token=", 1)[0] + "/#token=%E0%A4%A")
-            await expect(bad_page.locator("#auth-warning")).to_be_visible()
+            await bad_page.goto(url)
+            await expect(bad_page.locator("#view-overview")).to_be_visible()
+            await expect(bad_page.locator("#provider-grid .provider-card")).to_have_count(3)
+            assert await bad_page.evaluate("sessionStorage.getItem('seatmux-token')") is None
+            assert not errors, errors
+            # 使用同一端口重启服务；页面不需要新令牌或特殊启动链接。
+            server.send_signal(signal.SIGINT)
+            await asyncio.wait_for(server.wait(), 10)
+            assert not (await stderr_task).decode(errors="replace")
+            from urllib.parse import urlsplit
+            server = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "seatmux", "--home", str(home), "ui", "--port",
+                str(urlsplit(url).port), "--no-open", stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE, start_new_session=True, env=env,
+            )
+            stderr_task = asyncio.create_task(server.stderr.read())
+            assert url in (await asyncio.wait_for(server.stdout.readline(), 10)).decode()
+            for attempt in range(50):
+                try:
+                    response = await bad_page.request.get(url + "api/health", timeout=500)
+                    if response.ok:
+                        break
+                except Exception:
+                    if attempt == 49:
+                        raise
+                await asyncio.sleep(.05)
+            await bad_page.reload()
+            await expect(bad_page.locator("#provider-grid .provider-card")).to_have_count(3)
             assert not errors, errors
             await isolated.close()
             await browser.close()

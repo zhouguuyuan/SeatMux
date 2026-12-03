@@ -9,12 +9,13 @@ from seatmux.models import Account, RunRequest, SeatMuxError
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("agent", ["claude", "codex", "antigravity"])
-async def test_native_real_subprocess(agent, fake_agent, tmp_path):
-    account = Account("one", agent, executable=fake_agent, mode="current")
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+async def test_native_real_subprocess(agent, oauth_account, tmp_path):
+    account = oauth_account(agent)
     prompt = "literal; touch SHOULD_NOT_EXIST\n多行任务"
     result = await execute_native(
-        get_agent(agent), account, RunRequest(agent, prompt, cwd=str(tmp_path))
+        get_agent(agent), account, RunRequest(agent, prompt, cwd=str(tmp_path)),
+        state_home=tmp_path / "state",
     )
     assert result.status == "success"
     assert result.response == prompt
@@ -33,10 +34,11 @@ async def test_native_real_subprocess(agent, fake_agent, tmp_path):
         ("SOFT_ERROR", "native_error"),
     ],
 )
-async def test_native_errors_not_faked_success(prompt, code, fake_agent, tmp_path):
-    account = Account("one", "antigravity", executable=fake_agent, mode="current")
+async def test_native_errors_not_faked_success(prompt, code, oauth_account, tmp_path):
+    account = oauth_account("claude")
     result = await execute_native(
-        get_agent("antigravity"), account, RunRequest("antigravity", prompt, cwd=str(tmp_path))
+        get_agent("claude"), account, RunRequest("claude", prompt, cwd=str(tmp_path)),
+        state_home=tmp_path / "state",
     )
     assert result.status == "error"
     assert result.error["code"] == code
@@ -101,24 +103,33 @@ def test_actual_agy_1520_nested_bucket_shape():
     assert snapshot.available() and snapshot.headroom == 0.4
 
 
+def test_partial_official_window_is_preserved_but_not_eligible():
+    payload = json.dumps({'status': 'SUCCESS', 'command': {'name': 'usage', 'data': {'groups': [
+        {'buckets': [{'id': 'gemini-weekly', 'remaining_fraction': 0, 'reset_time': '2099-01-01T00:00:00Z'}]},
+    ]}}})
+    snapshot = parse_quota(payload, 'one', 'gemini')
+    assert snapshot.error == 'quota_incomplete'
+    assert not snapshot.available()
+    assert len(snapshot.windows) == 1
+    assert snapshot.windows[0].name == 'weekly' and snapshot.windows[0].remaining == 0
+    assert parse_quota(payload, 'one', '3p').error == 'quota_unavailable'
+
+
 @pytest.mark.asyncio
-async def test_quota_uses_cli_only(fake_agent, tmp_path):
-    account = Account("one", "antigravity", executable=fake_agent, mode="current")
-    snapshot = await query_quota(get_agent("antigravity"), account, "gemini", str(tmp_path))
+async def test_quota_uses_cli_only(oauth_account, tmp_path, monkeypatch):
+    import seatmux.adapters.agy_isolation as isolation
+    monkeypatch.setattr(isolation, 'available', lambda: True)
+    monkeypatch.setattr(isolation, 'prepare_agy_launch', lambda a, argv, **kw: (argv, {}, str(tmp_path)))
+    account = oauth_account("antigravity")
+    snapshot = await query_quota(get_agent("antigravity"), account, "gemini", str(tmp_path),
+                                 state_home=tmp_path / 'state')
     assert snapshot.available() and snapshot.headroom == 0.7
 
 
-def test_agy_print_cannot_consume_following_options(fake_agent):
-    from seatmux.adapters.native import native_command
-
-    account = Account("one", "antigravity", executable=fake_agent, mode="current")
-    prompt = "--output-format this is task text"
-    argv, stdin = native_command(
-        get_agent("antigravity"), account, RunRequest("antigravity", prompt)
-    )
-    assert "--print=" + prompt in argv
-    assert "--print" not in argv
-    assert stdin is None
+def test_agy_generation_uses_authenticated_acp_not_native_print():
+    spec = get_agent('agy')
+    assert spec.backend == 'acp'
+    assert spec.run_args == ('acp',)
 
 
 def test_no_false_credential_isolation(tmp_path):
@@ -128,4 +139,6 @@ def test_no_false_credential_isolation(tmp_path):
     with pytest.raises(SeatMuxError) as error:
         validate_account(get_agent("antigravity"), account)
     assert error.value.code == "auth_isolation_unavailable"
-    validate_account(get_agent("antigravity"), replace(account, mode="current"))
+    with pytest.raises(SeatMuxError) as error:
+        validate_account(get_agent("antigravity"), replace(account, mode="current"))
+    assert error.value.code == 'oauth_profile_required'

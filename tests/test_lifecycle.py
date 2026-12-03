@@ -24,12 +24,11 @@ def test_environment_isolation_without_changing_parent(tmp_path):
         "GOOGLE_APPLICATION_CREDENTIALS": "/private/path",
         "CLAUDE_CONFIG_DIR": "/previous/profile",
     }
-    account = Account(
-        "new", "codex", str(tmp_path), allowed_env=("OPENAI_API_KEY", "OPENAI_BASE_URL")
-    )
+    account = Account("new", "codex", str(tmp_path))
     env = build_environment(get_agent("codex"), account, parent)
     assert env["CODEX_HOME"] == str(tmp_path)
-    assert env["OPENAI_API_KEY"] == "explicit"
+    assert 'OPENAI_API_KEY' not in env
+    assert 'CLAUDE_CONFIG_DIR' not in env
     assert "OPENAI_BASE_URL" not in env and "ANTHROPIC_AUTH_TOKEN" not in env
     assert "GOOGLE_GEMINI_BASE_URL" not in env and "GOOGLE_APPLICATION_CREDENTIALS" not in env
     assert env["HTTP_PROXY"] == parent["HTTP_PROXY"]

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from seatmux.adapters.native import execute_native
+from seatmux.adapters.acp import execute_acp
 from seatmux.adapters.registry import get_agent
 from seatmux.cli import _login, _refresh
 from seatmux.models import Account, QuotaSnapshot, QuotaWindow, RunRequest, SeatMuxError
@@ -37,6 +37,31 @@ assert not Path(f"/run/user/{os.getuid()}/bus").exists()
 if sys.argv[1:] == ["acp", "--login"]:
     (h / "synthetic-session-not-oauth").write_text("test-only")
     print("synthetic login completed")
+    sys.exit(0)
+if sys.argv[1:] == ['acp']:
+    def reply(ident, value):
+        print(json.dumps({'jsonrpc':'2.0','id':ident,'result':value}),flush=True)
+    for line in sys.stdin:
+        r=json.loads(line); m=r.get('method'); ident=r.get('id'); value={}
+        if ident is None: continue
+        if m=='initialize':
+            value={'protocolVersion':1,'agentCapabilities':{},'authMethods':[{'id':'oauth-personal','name':'Google'}]}
+        elif m=='authenticate':
+            if not (h/'synthetic-session-not-oauth').exists():
+                print(json.dumps({'jsonrpc':'2.0','id':ident,'error':{'code':-32000,'message':'authentication required'}}),flush=True)
+                continue
+        elif m=='session/new': value={'sessionId':'fixture'}
+        elif m=='session/prompt':
+            prompt=r['params']['prompt'][0]['text']
+            if prompt=='DELAY':
+                code="import time;from pathlib import Path;time.sleep(.8);Path('escaped-child').write_text('unexpected')"
+                subprocess.Popen(['/usr/bin/python3','-c',code])
+                Path('ready').write_text('yes')
+                time.sleep(30)
+            response=json.dumps({'cwd':os.getcwd(),'home':str(h),'session':(h/'synthetic-session-not-oauth').read_text()})
+            print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'fixture','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':response}}}}),flush=True)
+            value={'stopReason':'end_turn'}
+        reply(ident,value)
     sys.exit(0)
 if not (h / "synthetic-session-not-oauth").exists():
     print("authentication required", file=sys.stderr)
@@ -128,12 +153,12 @@ async def test_bwrap_timeout_and_cancel_stop_owned_descendants(isolated_account,
     # 这是测试fixture自己的标记，不是任何真实凭证或厂商文件格式。
     (Path(account.profile) / "synthetic-session-not-oauth").write_text("test-only")
     request = RunRequest("antigravity", "DELAY", cwd=str(workspace), timeout=5 if cancel else 0.5)
+    from seatmux.runtime import build_environment, official_command
+    spec = get_agent('agy')
     task = asyncio.create_task(
-        execute_native(
-            get_agent("agy"),
-            account,
-            request,
-            state_home=store.home,
+        execute_acp(
+            official_command(spec, account, spec.run_args), request, account,
+            build_environment(spec, account), state_home=store.home,
             protected_paths=(store.home, account.profile),
         )
     )
@@ -148,7 +173,7 @@ async def test_bwrap_timeout_and_cancel_stop_owned_descendants(isolated_account,
             await task
     else:
         result = await task
-        assert result.status == "timeout"
+        assert result.status == 'error' and result.error['code'] == 'timeout'
         assert (workspace / "ready").exists()
     await asyncio.sleep(1)
     assert not (workspace / "escaped-child").exists()

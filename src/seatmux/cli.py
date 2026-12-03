@@ -15,8 +15,8 @@ from dataclasses import asdict
 from pathlib import Path
 
 from seatmux import __version__
-from seatmux.adapters.registry import AGENTS, get_agent, resolve_executable, validate_account
-from seatmux.models import Account, QuotaSnapshot, RunRequest, SeatMuxError, model_group
+from seatmux.adapters.registry import AGENTS, get_agent, validate_account
+from seatmux.models import QuotaSnapshot, RunRequest, SeatMuxError, model_group
 from seatmux.operations import (
     isolation_kind as _isolation_kind,
 )
@@ -30,8 +30,14 @@ from seatmux.operations import (
     register_account,
     run_request,
 )
-from seatmux.runtime import build_environment, redact, run_process
+from seatmux.runtime import build_environment, official_command, redact
 from seatmux.store import Store, default_home
+from seatmux.verification import (
+    detect_installations,
+    invalidate_verification,
+    oauth_accepted,
+    verify_account,
+)
 
 
 class Parser(argparse.ArgumentParser):
@@ -40,7 +46,13 @@ class Parser(argparse.ArgumentParser):
 
 
 def parser():
-    root = Parser(prog="seatmux", description="官方Agent CLI账号管理、额度选路与无头执行")
+    from seatmux.service import configure_parser
+
+    root = Parser(
+        prog="seatmux",
+        description="本机 Agent 账号台：直接打开页面、一键官方认证与用户服务管理",
+        epilog="快速开始：seatmux start；自启动：seatmux autostart enable；前台：seatmux ui",
+    )
     root.add_argument("--version", action="version", version=f"SeatMux {__version__}")
     root.add_argument(
         "--home",
@@ -49,6 +61,7 @@ def parser():
         help="SeatMux状态根；agy managed的官方认证保存在其私有profiles子目录",
     )
     sub = root.add_subparsers(dest="command", required=True)
+    configure_parser(sub)
     agents = sub.add_parser("agents").add_subparsers(dest="action", required=True)
     agents.add_parser("list").add_argument("--json", action="store_true")
     doctor = sub.add_parser("doctor")
@@ -64,12 +77,15 @@ def parser():
     add.add_argument("--label", default="", help="可选中文友好名称，不改变认证profile")
     add.add_argument("--profile", type=Path)
     add.add_argument("--binary", help="已安装官方CLI的明确路径；不下载软件")
-    add.add_argument("--current", action="store_true", help="显式绑定官方默认会话，不表示独立账号")
+    add.add_argument("--current", action="store_true", help="已停用：OAuth-only必须新建独立managed账号")
     add.add_argument("--max-parallel", type=int, default=1)
     add.add_argument(
-        "--allow-env", action="append", default=[], help="仅显式传递的官方认证变量名，不是值"
+        "--allow-env", action="append", default=[], help="已停用：OAuth-only禁止认证环境放行"
     )
     add.add_argument("--json", action="store_true")
+    verify = accounts.add_parser("verify", help="通过官方CLI检查明确账号的登录态，不生成内容")
+    verify.add_argument("name")
+    verify.add_argument("--json", action="store_true")
     listing = accounts.add_parser("list")
     listing.add_argument("--agent")
     listing.add_argument("--json", action="store_true")
@@ -116,37 +132,14 @@ def _group(args, spec):
 
 
 async def _doctor(name: str | None):
-    specs = [get_agent(name)] if name else list(AGENTS.values())
-    rows = []
-    for spec in specs:
-        row = {
-            "agent": spec.name,
-            "backend": spec.backend,
-            "installed": False,
-            "profile_isolation": _isolation_kind(spec),
-            "quota": "probe-required" if spec.quota_supported else "unknown",
-            "live_verified": False,
-            "note": spec.note,
-            "install_url": spec.install_url,
-        }
-        try:
-            binary = resolve_executable(spec)
-            check = await run_process(
-                [binary, "--version"],
-                cwd=str(Path.cwd()),
-                env=build_environment(spec, Account("doctor", spec.name, mode="current")),
-                timeout=5,
-                max_output_bytes=65536,
-            )
-            row.update(
-                binary=binary, installed=check.returncode == 0 and check.status == "completed"
-            )
-            row["version"] = redact(check.stdout.strip()[:150]) if row["installed"] else None
-            if not row["installed"]:
-                row["error"] = "version_probe_failed"
-        except (SeatMuxError, OSError) as exc:
-            row["error"] = exc.code if isinstance(exc, SeatMuxError) else "spawn_failed"
-        rows.append(row)
+    rows = await detect_installations(name)
+    for row in rows:
+        spec = get_agent(row["agent"])
+        row.update(
+            backend=spec.backend, profile_isolation=_isolation_kind(spec),
+            quota="probe-required" if spec.quota_supported else "unknown",
+            live_verified=False, note=spec.note, install_url=spec.install_url,
+        )
     return rows
 
 
@@ -175,7 +168,7 @@ async def _run(store, args):
 
 
 def _finish_login_group(process):
-    # isolated login也使用自有进程组，不能kill调用者的终端进程组。
+    # 仅回收以 start_new_session 创建的自有登录／配置进程组。
     try:
         os.killpg(process.pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -194,25 +187,17 @@ def _finish_login_group(process):
 def _login(store, account):
     spec = get_agent(account.agent)
     isolated = spec.name == "antigravity" and account.mode == "managed"
+    # dsh web 是前台配置服务而非 TUI，独立进程组便于退出时回收服务子孙；
+    # 其他官方 TUI 保留调用者的控制终端，避免交互输入被 SIGTTIN 挂起。
+    grouped = isolated or spec.name == "deepseek"
     protected = _protected_paths(store)
-    if isolated:
-        from seatmux.adapters.agy_isolation import available, validate_profile
+    from seatmux.adapters.agy_isolation import validate_profile
 
-        if not available():
-            raise SeatMuxError("auth_isolation_unavailable", "需要Linux/bwrap；不会回退默认登录。")
-        validate_profile(account, store.home, create=True, protected_paths=protected)
-    else:
-        if account.mode == "managed" and not spec.profile_supported:
-            raise SeatMuxError(
-                "auth_isolation_unavailable",
-                f"{spec.name}的独立官方认证边界未验证；拒绝启动可能覆盖默认会话的登录。",
-            )
-        if account.profile:
-            Path(account.profile).mkdir(parents=True, mode=0o700, exist_ok=True)
+    validate_profile(account, store.home, create=True, protected_paths=protected)
     validate_account(spec, account, state_home=store.home, protected_paths=protected)
     if spec.login_args is None:
         raise SeatMuxError("login_not_automated", f"请按 {spec.install_url} 使用官方登录入口")
-    argv = [resolve_executable(spec, account), *spec.login_args]
+    argv = official_command(spec, account, spec.login_args)
     env, cwd = build_environment(spec, account), None
     if isolated:
         from seatmux.adapters.agy_isolation import prepare_agy_launch
@@ -226,7 +211,12 @@ def _login(store, account):
     lease, process = None, None
     try:
         _, lease = store.reserve(spec.name, "auth", account.name)
-        print("现在转入官方CLI交互登录；SeatMux不处理密码或token。", file=sys.stderr)
+        invalidate_verification(store, account.name)
+        print("现在转入官方CLI登录／配置；SeatMux不处理密码或token。", file=sys.stderr)
+        if spec.login_hint:
+            print(spec.login_hint, file=sys.stderr)
+        if spec.login_url:
+            print(f"官方认证说明：{spec.login_url}", file=sys.stderr)
         if isolated:
             print(
                 "宿主浏览器/keyring不转发；按官方打印的URL/终端步骤操作，失败不会回退宿主。",
@@ -237,20 +227,38 @@ def _login(store, account):
             argv,
             env=env,
             cwd=cwd,
-            start_new_session=isolated,
+            start_new_session=grouped,
             umask=0o077 if isolated else -1,
         )
         try:
-            return process.wait()
+            code = process.wait()
+            if code:
+                print(
+                    f"官方CLI退出码 {code}；请检查上述输出、安装版本和官方认证说明。",
+                    file=sys.stderr,
+                )
+            if code == 0:
+                if grouped:
+                    _finish_login_group(process)
+                    process = None
+                store.release(lease)
+                lease = None
+                verification = asyncio.run(verify_account(store, account.name))
+                print(
+                    f"官方登录态检查：{verification['status']}；"
+                    "这不表示已通过真实生成或身份归属验收。", file=sys.stderr,
+                )
+                return 0 if oauth_accepted(verification) else 1
+            return 130 if code == -signal.SIGINT else code
         except KeyboardInterrupt:
             try:
-                if isolated:
+                if grouped:
                     os.killpg(process.pid, signal.SIGINT)
                 else:
                     process.send_signal(signal.SIGINT)
             except ProcessLookupError:
                 pass
-            if not isolated:
+            if not grouped:
                 try:
                     process.wait(timeout=2)
                 except subprocess.TimeoutExpired:
@@ -259,7 +267,7 @@ def _login(store, account):
             return 130
     finally:
         try:
-            if isolated and process is not None:
+            if grouped and process is not None:
                 _finish_login_group(process)
         finally:
             if lease is not None:
@@ -269,7 +277,12 @@ def _login(store, account):
 def main(argv=None):
     store = None
     try:
-        args = parser().parse_args(argv)
+        from seatmux import service
+
+        arguments = list(sys.argv[1:] if argv is None else argv)
+        args = parser().parse_args(arguments or ["start"])
+        if args.command in service.COMMANDS:
+            return service.handle(args)
         if args.command == "agents":
             emit(
                 [
@@ -310,7 +323,13 @@ def main(argv=None):
                 emit(dict(asdict(account), isolation=_isolation_kind(spec, current=args.current)))
             elif args.action == "list":
                 agent = get_agent(args.agent).name if args.agent else None
-                emit([asdict(account) for account in store.accounts(agent)])
+                from seatmux.operations import account_rows
+
+                emit([row for row in account_rows(store) if not agent or row["agent"] == agent])
+            elif args.action == "verify":
+                verification = asyncio.run(verify_account(store, args.name))
+                emit(verification)
+                return 0 if oauth_accepted(verification) else 1
             elif args.action == "login":
                 return _login(store, store.account(args.name))
             elif args.action == "label":
