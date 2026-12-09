@@ -53,6 +53,8 @@ print(reply.choices[0].message.content)
 
 每次模型请求新建私有 ACP 会话，完整历史以带角色/工具ID的结构化消息重建上下文；返回后回收进程、MCP 和租约。**无粘滞ID、会话表或跨任务持久映射**。模型通道不挂载用户项目，不执行调用方的文件/Shell工具。
 
+ACP 中继兼容旧式 `mcp_seatmux_tN` 和 agy 1.5.26 起的惰性 `call_mcp_tool`（[官方 MCP 文档](https://antigravity.google/docs/mcp/)、[CLI 变更说明](https://github.com/google-antigravity/antigravity-cli/blob/main/CHANGELOG.md)）。后者只接受恰好包含 `ServerName/ToolName/Arguments` 的结构化 `rawInput`：服务器必须是本会话注册的 `seatmux`、工具必须属于本会话声明集合、参数必须是对象，且只能选择 `allow_once`。这只放行中继传输，真正业务工具仍等待调用方权限检查及 `tool_result`；其他服务器、未知工具、原生命令或字段不明时保持拒绝，不从标题猜测权限。遇到 `permission_required` 应核对实际工具身份和声明，不修改全局权限来消除错误。回归入口：`.venv/bin/python -m pytest -q tests/test_messages_bridge.py tests/test_model_api.py`。
+
 最小无副作用工具循环示例（纯 echo 由调用方执行；真实工具仍需调用方自己的权限检查）：
 
 ```python

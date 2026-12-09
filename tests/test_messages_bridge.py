@@ -67,3 +67,202 @@ async def test_unknown_tool_is_not_dispatched_and_close_cancels_waiters():
     await relay.close()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "title", "raw_input", "allowed"),
+    [
+        # 正例：旧格式直接名称与 agy 1.5.26 惰性包装格式（空/非空业务参数）
+        pytest.param("mcp_seatmux_t0", "relay", None, True, id="direct_registered"),
+        pytest.param(
+            "call_mcp_tool",
+            "调用工具",
+            {"ServerName": "seatmux", "ToolName": "t0", "Arguments": {}},
+            True,
+            id="lazy_empty_args",
+        ),
+        pytest.param(
+            "call_mcp_tool",
+            "调用工具",
+            {"ServerName": "seatmux", "ToolName": "t0", "Arguments": {"path": "a", "limit": 1}},
+            True,
+            id="lazy_nonempty_args",
+        ),
+        # 反例：其他服务器、未知工具、缺失或非法 raw_input
+        pytest.param(
+            "call_mcp_tool",
+            "relay",
+            {"ServerName": "other", "ToolName": "t0", "Arguments": {}},
+            False,
+            id="lazy_other_server",
+        ),
+        pytest.param(
+            "call_mcp_tool",
+            "relay",
+            {"ServerName": "seatmux", "ToolName": "t1", "Arguments": {}},
+            False,
+            id="lazy_unknown_tool",
+        ),
+        pytest.param("call_mcp_tool", "relay", None, False, id="lazy_no_raw_input"),
+        pytest.param("call_mcp_tool", "relay", "seatmux", False, id="lazy_non_dict_str"),
+        pytest.param("call_mcp_tool", "relay", ["seatmux", "t0", {}], False, id="lazy_non_dict_list"),
+        pytest.param(
+            "call_mcp_tool",
+            "relay",
+            {"ServerName": "seatmux", "ToolName": "t0"},
+            False,
+            id="lazy_missing_key",
+        ),
+        pytest.param(
+            "call_mcp_tool",
+            "relay",
+            {"ServerName": "seatmux", "ToolName": "t0", "Arguments": {}, "Extra": 1},
+            False,
+            id="lazy_extra_key",
+        ),
+        # 反例：错误大小写、错误字段类型、伪造标题、原生命令
+        pytest.param(
+            "call_mcp_tool",
+            "relay",
+            {"serverName": "seatmux", "ToolName": "t0", "Arguments": {}},
+            False,
+            id="lazy_wrong_key_case",
+        ),
+        pytest.param(
+            "call_mcp_tool",
+            "relay",
+            {"ServerName": "SeatMux", "ToolName": "t0", "Arguments": {}},
+            False,
+            id="lazy_wrong_server_case",
+        ),
+        pytest.param(
+            "call_mcp_tool",
+            "relay",
+            {"ServerName": "seatmux", "ToolName": "T0", "Arguments": {}},
+            False,
+            id="lazy_wrong_tool_case",
+        ),
+        pytest.param(
+            "Call_Mcp_Tool",
+            "relay",
+            {"ServerName": "seatmux", "ToolName": "t0", "Arguments": {}},
+            False,
+            id="lazy_wrong_wrapper_case",
+        ),
+        pytest.param(
+            "call_mcp_tool",
+            "relay",
+            {"ServerName": "seatmux", "ToolName": 0, "Arguments": {}},
+            False,
+            id="lazy_wrong_tool_type",
+        ),
+        pytest.param(
+            "call_mcp_tool",
+            "relay",
+            {"ServerName": "seatmux", "ToolName": "t0", "Arguments": None},
+            False,
+            id="lazy_wrong_arguments_none",
+        ),
+        pytest.param(
+            "call_mcp_tool",
+            "relay",
+            {"ServerName": "seatmux", "ToolName": "t0", "Arguments": []},
+            False,
+            id="lazy_wrong_arguments_list",
+        ),
+        pytest.param("call_mcp_tool", "mcp_seatmux_t0", None, False, id="forged_title_lazy"),
+        pytest.param(
+            "other_tool",
+            "mcp_seatmux_t0",
+            {"ServerName": "seatmux", "ToolName": "t0", "Arguments": {}},
+            False,
+            id="forged_title_other_tool",
+        ),
+        pytest.param("shell", "执行命令", {"command": "ls"}, False, id="native_shell"),
+    ],
+)
+async def test_lazy_mcp_permission_mapping(name, title, raw_input, allowed):
+    from acp.schema import PermissionOption, ToolCall
+
+    events = []
+    client = ModelClient(events.append)
+    client.relay_tools = {"mcp_seatmux_t0"}
+    # 包含 allow_always/allow_once/reject_once，验证命中时只选 allow_once
+    options = [
+        PermissionOption(option_id="always", name="总是允许", kind="allow_always"),
+        PermissionOption(option_id="once", name="仅一次", kind="allow_once"),
+        PermissionOption(option_id="reject", name="拒绝", kind="reject_once"),
+    ]
+    tool_call = ToolCall(tool_call_id="tc-1", name=name, title=title, raw_input=raw_input)
+    result = await client.request_permission("s", tool_call, options)
+    if allowed:
+        assert result.outcome.outcome == "selected"
+        assert result.outcome.option_id == "once"
+        assert not client.permission_required
+    else:
+        assert result.outcome.outcome != "selected"
+        assert client.permission_required
+    # 权限选择本身不得 emit 或执行客户端业务工具
+    assert events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "raw_input"),
+    [
+        pytest.param("mcp_seatmux_t0", None, id="direct_without_allow_once"),
+        pytest.param(
+            "call_mcp_tool",
+            {"ServerName": "seatmux", "ToolName": "t0", "Arguments": {}},
+            id="lazy_without_allow_once",
+        ),
+    ],
+)
+async def test_registered_mcp_denied_when_allow_once_missing(name, raw_input):
+    from acp.schema import PermissionOption, ToolCall
+
+    events = []
+    client = ModelClient(events.append)
+    client.relay_tools = {"mcp_seatmux_t0"}
+    # 只有 allow_always 与 reject_once、缺少 allow_once 时必须继续拒绝
+    options = [
+        PermissionOption(option_id="always", name="总是允许", kind="allow_always"),
+        PermissionOption(option_id="reject", name="拒绝", kind="reject_once"),
+    ]
+    tool_call = ToolCall(tool_call_id="tc-no-once", name=name, title="relay", raw_input=raw_input)
+    result = await client.request_permission("s", tool_call, options)
+    assert result.outcome.outcome != "selected"
+    assert client.permission_required
+    assert events == []
+
+
+@pytest.mark.asyncio
+async def test_lazy_permission_does_not_execute_tool_and_relay_waits_for_result():
+    from acp.schema import PermissionOption, ToolCall
+
+    events = []
+    relay = ToolRelay([{"name": "Read", "description": "读文件", "input_schema": {"type": "object"}}], events.append)
+    client = ModelClient(events.append)
+    client.relay_tools = {"mcp_seatmux_" + name for name in relay.tools}
+    options = [PermissionOption(option_id="once", name="仅一次", kind="allow_once")]
+    tool_call = ToolCall(
+        tool_call_id="tc-lazy-relay",
+        name="call_mcp_tool",
+        title="调用工具",
+        raw_input={"ServerName": "seatmux", "ToolName": "t0", "Arguments": {"path": "a"}},
+    )
+    result = await client.request_permission("s", tool_call, options)
+    assert result.outcome.outcome == "selected"
+    assert result.outcome.option_id == "once"
+    # 权限放行本身不得触发工具事件
+    assert events == []
+
+    # 真正的中继调用仍需等待调用方交回 tool_result
+    task = asyncio.create_task(relay.call("t0", {"path": "a"}))
+    await asyncio.sleep(0)
+    assert len(events) == 1
+    assert events[0]["type"] == "tool" and events[0]["name"] == "Read"
+    assert not task.done()
+    relay.resolve({"id": events[0]["id"], "content": "ok"})
+    assert await task == {"content": [{"type": "text", "text": "ok"}], "isError": False}

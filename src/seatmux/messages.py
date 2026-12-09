@@ -152,7 +152,16 @@ class ModelClient(_Client):
     async def request_permission(self, session_id, tool_call, options, **kwargs):
         # 仅准许连接本进程注册的中继，不准许执行客户端业务工具。
         # 真正操作停在tools/call Future，仍须调用方原生权限流程执行并交回结果。
-        if getattr(tool_call, "name", None) in self.relay_tools:
+        name = getattr(tool_call, "name", None)
+        registered = name in self.relay_tools
+        if name == "call_mcp_tool":
+            # agy 1.5.26 的惰性 MCP 调用改用包装名；只认结构化目标，不猜标题。
+            raw = getattr(tool_call, "raw_input", None)
+            registered = (isinstance(raw, dict) and raw.keys() == {"ServerName", "ToolName", "Arguments"}
+                          and raw["ServerName"] == "seatmux" and isinstance(raw["ToolName"], str)
+                          and "mcp_seatmux_" + raw["ToolName"] in self.relay_tools
+                          and isinstance(raw["Arguments"], dict))
+        if registered:
             option = next((o for o in options if o.kind == "allow_once"), None)
             if option is not None:
                 return acp.schema.RequestPermissionResponse(
