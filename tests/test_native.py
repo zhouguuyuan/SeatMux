@@ -112,7 +112,20 @@ def test_partial_official_window_is_preserved_but_not_eligible():
     assert not snapshot.available()
     assert len(snapshot.windows) == 1
     assert snapshot.windows[0].name == 'weekly' and snapshot.windows[0].remaining == 0
-    assert parse_quota(payload, 'one', '3p').error == 'quota_unavailable'
+    assert parse_quota(payload, 'one', '3p').error == 'quota_group_unavailable'
+
+
+def test_official_explicit_weekly_only_plan_is_complete():
+    bucket = {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 1,
+              "reset_time": "2099-01-01T00:00:00Z"}
+    def payload(value):
+        return json.dumps({"status": "SUCCESS", "command": {"name": "usage", "data": {
+            "groups": [{"name": "Gemini Models", "buckets": [value]}]}}})
+    snapshot = parse_quota(payload(bucket), "one", "gemini")
+    assert snapshot.available() and snapshot.headroom == 1
+    assert len(snapshot.windows) == 1
+    assert not parse_quota(payload({**bucket, "window": "5h"}), "one", "gemini").available()
+    assert not parse_quota(payload({**bucket, "remaining_fraction": True}), "one", "gemini").available()
 
 
 @pytest.mark.asyncio
@@ -120,10 +133,30 @@ async def test_quota_uses_cli_only(oauth_account, tmp_path, monkeypatch):
     import seatmux.adapters.agy_isolation as isolation
     monkeypatch.setattr(isolation, 'available', lambda: True)
     monkeypatch.setattr(isolation, 'prepare_agy_launch', lambda a, argv, **kw: (argv, {}, str(tmp_path)))
+    import os
+
+    from seatmux.adapters import native
+
+    monkeypatch.setenv('AGY_CLI_DISABLE_AUTO_UPDATE', 'false')
+    observed = []
+    original = native.run_process
+
+    async def record(argv, **kwargs):
+        observed.append(dict(kwargs['env']))
+        return await original(argv, **kwargs)
+
+    monkeypatch.setattr(native, 'run_process', record)
     account = oauth_account("antigravity")
+    from seatmux.settings import update_settings
+
+    update_settings(tmp_path / 'state', {'quota_transport': 'cli'})
+    monkeypatch.setattr('seatmux.adapters.agy_quota.read_access_token',
+                        lambda *args: pytest.fail('cli模式不得读取凭据'))
     snapshot = await query_quota(get_agent("antigravity"), account, "gemini", str(tmp_path),
                                  state_home=tmp_path / 'state')
     assert snapshot.available() and snapshot.headroom == 0.7
+    assert observed[0]['AGY_CLI_DISABLE_AUTO_UPDATE'] == 'true'
+    assert os.environ['AGY_CLI_DISABLE_AUTO_UPDATE'] == 'false'
 
 
 def test_agy_generation_uses_authenticated_acp_not_native_print():

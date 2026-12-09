@@ -1,10 +1,12 @@
 import asyncio
+import time
+from types import SimpleNamespace
 
 import pytest
 
 from seatmux import operations
 from seatmux.adapters.registry import get_agent
-from seatmux.models import Account, QuotaSnapshot, QuotaWindow
+from seatmux.models import Account, QuotaSnapshot, QuotaWindow, RunRequest, RunResult, SeatMuxError
 from seatmux.store import Store
 
 
@@ -70,7 +72,8 @@ async def test_refresh_has_bounded_overlap_stable_order_and_progress(quota_store
 async def test_busy_preserves_previous_snapshot_and_other_accounts_continue(quota_store, monkeypatch):
     old = snapshot("seat0")
     quota_store.save_quota(old)
-    _, lease = quota_store.reserve("antigravity", "gemini", "seat0")
+    _, lease = quota_store.reserve("antigravity", "auth", "seat0")
+    old = quota_store.quota("seat0", "gemini")
     called = []
 
     async def query(spec, account, group, cwd, **kwargs):
@@ -124,7 +127,7 @@ async def test_shared_query_survives_one_consumer_cancel(quota_store, monkeypatc
     ))
 
     async def joined():
-        while pool.pending[("seat0", "gemini")]["waiters"] < 2:
+        while pool.pending[("seat0", "usage")]["waiters"] < 2:
             await asyncio.sleep(0)
 
     try:
@@ -206,3 +209,144 @@ async def test_pool_budget_is_shared_by_batches(quota_store, monkeypatch):
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await pool.close()
+
+
+@pytest.mark.parametrize("state,expected_calls", [
+    ("error", []), ("zero", []), ("expired_error", ["seat0"]),
+    ("reset", ["seat0"]), ("unknown", ["seat0"]),
+])
+async def test_auto_refresh_uses_freshness_not_availability(
+    quota_store, monkeypatch, state, expected_calls,
+):
+    for account in quota_store.accounts():
+        quota_store.save_quota(snapshot(account.name))
+    now = time.time()
+    candidate = {
+        "error": QuotaSnapshot("seat0", "gemini", error="auth_required"),
+        "zero": QuotaSnapshot("seat0", "gemini", (QuotaWindow("weekly", 0),)),
+        "expired_error": QuotaSnapshot("seat0", "gemini", observed_at=now - 121,
+                                      error="quota_unavailable"),
+        "reset": QuotaSnapshot("seat0", "gemini", (QuotaWindow("weekly", 0, now - 1),)),
+        "unknown": QuotaSnapshot("seat0", "gemini"),
+    }[state]
+    # 此参数化测试建立起始缓存；旧结果覆盖新观测另有独立回归验证。
+    quota_store.db.execute("DELETE FROM quotas WHERE account='seat0'")
+    quota_store.save_quota(candidate)
+    called = []
+
+    async def query(spec, account, group, cwd, **kwargs):
+        called.append(account.name)
+        return snapshot(account.name, group)
+
+    monkeypatch.setattr(operations, "query_quota", query)
+    monkeypatch.setattr("seatmux.selector.validate_account", lambda *args, **kwargs: None)
+    request = RunRequest("agy", "测试", "gemini-test", cwd=str(quota_store.home))
+    for _ in range(2):
+        _, _, selected, lease = await operations.reserve_request(quota_store, request)
+        try:
+            if state in {"error", "zero"}:
+                assert selected.name != "seat0"
+        finally:
+            quota_store.release(lease)
+    assert called == expected_calls
+    assert not quota_store.inflight()
+
+
+async def test_manual_refresh_bypasses_fresh_error_cache(quota_store, monkeypatch):
+    quota_store.save_quota(QuotaSnapshot("seat0", "gemini", error="auth_required"))
+    called = []
+
+    async def query(spec, account, group, cwd, **kwargs):
+        called.append(account.name)
+        return snapshot(account.name, group)
+
+    monkeypatch.setattr(operations, "query_quota", query)
+    rows = await operations.refresh_quotas(quota_store, get_agent("agy"), "gemini", {"seat0"})
+    assert called == ["seat0"] and rows[0].available()
+    assert quota_store.quota("seat0", "gemini").error is None
+    assert not quota_store.inflight()
+
+
+async def test_run_timeout_includes_quota_and_releases_probe_leases(quota_store, monkeypatch):
+    entered = asyncio.Event()
+    active = 0
+
+    async def query(*args, **kwargs):
+        nonlocal active
+        active += 1
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            active -= 1
+
+    def unexpected_selection(*args):
+        pytest.fail("刷新超时后不应选号或启动任务")
+
+    monkeypatch.setattr(operations, "query_quota", query)
+    monkeypatch.setattr(operations, "select_account", unexpected_selection)
+    request = RunRequest("agy", "测试", "gemini-test", cwd=str(quota_store.home), timeout=0.1)
+    started = time.monotonic()
+    with pytest.raises(SeatMuxError) as exc:
+        await operations.run_request(quota_store, request)
+    assert exc.value.code == "timeout" and entered.is_set()
+    assert time.monotonic() - started < 1
+    assert active == 0 and not quota_store.inflight()
+
+
+async def test_run_passes_original_deadline_and_preserves_adapter_diagnostics(quota_store, monkeypatch):
+    from seatmux.adapters import acp
+
+    original_reserve = operations.reserve_request
+    quota_store.save_quota(snapshot("seat0"))
+    monkeypatch.setattr("seatmux.selector.validate_account", lambda *args, **kwargs: None)
+    monkeypatch.setattr(operations, "official_command", lambda *args: ["fake"])
+    monkeypatch.setattr(operations, "build_environment", lambda *args: {})
+
+    async def delayed_reserve(*args, **kwargs):
+        await asyncio.sleep(0.05)
+        return await original_reserve(*args, **kwargs)
+
+    async def execute(argv, request, account, env, *, deadline, **kwargs):
+        remaining = deadline - asyncio.get_running_loop().time()
+        assert 0 < remaining < request.timeout - 0.04
+        return RunResult(agent=request.agent, account=account.name, status="timeout",
+                         error={"code": "timeout", "message": "测试超时"}, protocol="acp",
+                         auth_method="oauth-personal", native_exit_code=-15,
+                         process_cleanup="terminated")
+
+    # 固定账号避免本用例无关的配额刷新；延迟放在同一个 reserve_request 入口。
+    monkeypatch.setattr(operations, "reserve_request", delayed_reserve)
+    monkeypatch.setattr(acp, "execute_acp", execute)
+    request = RunRequest("agy", "测试", "gemini-test", "seat0", str(quota_store.home), 0.5)
+    result = await operations.run_request(quota_store, request)
+    assert result.status == "timeout" and result.protocol == "acp"
+    assert result.auth_method == "oauth-personal" and result.native_exit_code == -15
+    assert result.process_cleanup == "terminated" and result.duration_seconds >= 0.05
+    assert not quota_store.inflight()
+
+
+async def test_native_probe_consumes_task_budget(quota_store, monkeypatch):
+    from seatmux import verification
+
+    account = quota_store.account("seat0")
+
+    async def reserve(store, request, **kwargs):
+        _, lease = store.reserve("antigravity", "default", "seat0")
+        return SimpleNamespace(name="antigravity", backend="native"), request, account, lease
+
+    async def probe(*args, timeout, **kwargs):
+        assert timeout <= 0.05
+        await asyncio.sleep(0.06)
+        return {"error": {"code": "timeout"}}
+
+    async def unexpected_execute(*args, **kwargs):
+        pytest.fail("认证耗尽预算后不应执行任务")
+
+    monkeypatch.setattr(operations, "reserve_request", reserve)
+    monkeypatch.setattr(verification, "probe_account", probe)
+    monkeypatch.setattr(operations, "execute_native", unexpected_execute)
+    request = RunRequest("agy", "测试", "gemini-test", "seat0", str(quota_store.home), 0.05)
+    result = await operations.run_request(quota_store, request)
+    assert result.status == "timeout" and result.account == "seat0"
+    assert result.native_exit_code is None and not quota_store.inflight()

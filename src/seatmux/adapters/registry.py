@@ -13,8 +13,10 @@ AGENTS = {
         ("acp", "--login"), quota_supported=True,
         install_url="https://antigravity.google/docs/cli/overview/",
         note="managed 使用 Linux/bwrap 隔离；通过官方 /usage 检查远程额度，不回退宿主会话。",
-        login_hint="在官方终端完成 Google 认证；managed 不转发宿主 keyring，结束后检查官方 /usage。",
+        login_hint="在官方浏览器完成 Google OAuth 认证；managed 不转发宿主 keyring，结束后检查官方 /usage。",
         login_url="https://antigravity.google/docs/install/",
+        login_mode="browser",
+        auth_hosts=("accounts.google.com/o/oauth2", "accounts.google.com/signin/oauth"),
     ),
     "claude": AgentSpec(
         "claude", ("claude",), "native", ("--print", "--output-format", "json"),
@@ -55,6 +57,9 @@ def resolve_executable(spec: AgentSpec, account: Account | None = None) -> str:
     for candidate in candidates:
         if candidate:
             resolved = shutil.which(candidate)
+            if not resolved and not (account and account.executable) and Path(candidate).name == candidate:
+                # 用户服务PATH可能不含官方CLI的默认用户安装目录；显式配置绝不回退。
+                resolved = shutil.which(str(Path.home() / ".local" / "bin" / candidate))
             if resolved:
                 return str(Path(resolved).absolute())
     raise SeatMuxError(
@@ -73,8 +78,9 @@ def validate_account(
         raise SeatMuxError("oauth_profile_required", "旧current会话仅保留记录；请创建独立OAuth账号。")
     if account.allowed_env:
         raise SeatMuxError("oauth_env_forbidden", "OAuth-only不接受认证环境放行。")
-    if account.max_parallel != 1:
-        raise SeatMuxError("invalid_parallel_limit", "每个OAuth profile只允许一个原生进程；不同账号可并行。")
+    from seatmux.models import validate_parallel_limit
+
+    validate_parallel_limit(account)
     from seatmux.adapters.agy_isolation import available, validate_profile
 
     validate_profile(account, state_home, protected_paths=protected_paths)

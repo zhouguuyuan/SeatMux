@@ -133,7 +133,7 @@ def test_unsupported_isolation_never_becomes_current_silently(web):
 def test_static_serving_does_not_expose_state(web):
     client, _, _ = web
     html = client.get("/")
-    assert html.status_code == 200 and "添加账号" in html.text
+    assert html.status_code == 200 and "连接账号" in html.text
     assert client.get("/app.js").status_code == 200
     assert client.get("/style.css").status_code == 200
     assert client.get("/state.sqlite3").status_code == 404
@@ -217,6 +217,8 @@ def test_login_without_desktop_returns_same_command_and_provider_steps(web, monk
 
 def test_quota_run_and_full_result_use_shared_operations(web, fake_agent, tmp_path):
     client, home, _ = web
+    # 本用例验证自建CLI与共享操作层，不伪造官方HTTP凭据。
+    assert client.patch('/api/settings', json={'quota_transport': 'cli'}).status_code == 200
     store = Store(home)
     from seatmux.adapters.agy_isolation import validate_profile
     from seatmux.operations import register_account
@@ -263,6 +265,8 @@ class StoreContext:
 @pytest.mark.parametrize("kind", ["run", "quota"])
 def test_cancel_and_server_shutdown_release_leases(web, tmp_path, kind):
     client, home, _ = web
+    if kind == 'quota':
+        assert client.patch('/api/settings', json={'quota_transport': 'cli'}).status_code == 200
     binary = tmp_path / "slow-fake"
     marker = tmp_path / "started"
     binary.write_text(
@@ -305,3 +309,70 @@ def test_cancel_and_server_shutdown_release_leases(web, tmp_path, kind):
     client.__exit__(None, None, None)
     with StoreContext(home) as store:
         assert not store.inflight()
+
+
+def test_auto_quota_refresh_only_stale_and_manual_forces_refresh(web, monkeypatch):
+    from seatmux import operations
+    from seatmux.models import QuotaSnapshot, QuotaWindow
+
+    client, home, _ = web
+    accounts = [client.post("/api/accounts", json={"agent": "agy", "label": label}).json()["account"]
+                for label in ("零余额", "近期失败", "过期", "未查询", "停用")]
+    names = [row["name"] for row in accounts]
+    with StoreContext(home) as store:
+        store.save_quota(QuotaSnapshot(names[0], "gemini", (QuotaWindow("weekly", 0),)))
+        store.save_quota(QuotaSnapshot(names[1], "gemini", error="auth_required"))
+        store.save_quota(QuotaSnapshot(names[2], "gemini", observed_at=time.time() - 121,
+                                      error="quota_unavailable"))
+        store.set_enabled(names[4], False)
+    called = []
+
+    async def query(spec, account, group, cwd, **kwargs):
+        called.append(account.name)
+        return QuotaSnapshot(account.name, group, (QuotaWindow("weekly", 0.75),))
+
+    monkeypatch.setattr(operations, "query_quota", query)
+    payload = {"agent": "agy", "group": "gemini", "only_stale": True}
+    response = client.post("/api/quota/refresh", json=payload)
+    job = wait_job(client, response.json()["job"]["id"])
+    assert job["status"] == "success"
+    assert set(called) == {names[2], names[3]}
+    assert all(row["fresh"] for row in job["result"]["snapshots"])
+    # 全部新鲜时，空集合不能被解释为“刷新全部”。
+    again = client.post("/api/quota/refresh", json=payload)
+    assert wait_job(client, again.json()["job"]["id"])["result"]["snapshots"] == []
+    assert len(called) == 2
+    manual = client.post("/api/quota/refresh", json={"agent": "agy", "group": "gemini"})
+    assert wait_job(client, manual.json()["job"]["id"])["status"] == "success"
+    assert set(called[2:]) == set(names[:4])
+    with StoreContext(home) as store:
+        assert not store.inflight()
+
+
+def test_accounts_expose_unknown_and_error_cache_freshness_truthfully(web):
+    from seatmux.models import QuotaSnapshot
+
+    client, home, _ = web
+    account = client.post("/api/accounts", json={"agent": "agy"}).json()["account"]
+    quota = client.get("/api/accounts").json()["accounts"][0]["quotas"][0]
+    assert quota["error"] == "not_measured" and quota["fresh"] is False
+    assert quota["available"] is False and quota["observed_at"] == 0
+    with StoreContext(home) as store:
+        store.save_quota(QuotaSnapshot(account["name"], "gemini", error="auth_required"))
+    quota = client.get("/api/accounts").json()["accounts"][0]["quotas"][0]
+    assert quota["fresh"] is True and quota["available"] is False
+
+
+def test_context_offers_safe_default_workspace_and_no_credentials(web, tmp_path, monkeypatch):
+    from pathlib import Path
+
+    client, home, _ = web
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    context = client.get("/api/context").json()
+    assert context == {"cwd": str(workspace),
+                       "default_models": {"antigravity": "gemini-4-hydrogen-medium"}}
+    for unsafe in (Path("/"), Path.home(), home, home.parent):
+        monkeypatch.chdir(unsafe)
+        assert client.get("/api/context").json()["cwd"] is None

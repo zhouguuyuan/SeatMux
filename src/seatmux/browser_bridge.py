@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -52,11 +53,11 @@ def _clean_url(value: str, *, allow_local_token: bool = False) -> str | None:
     return value
 
 
-def _matches_provider(url: str, spec: AgentSpec) -> bool:
+def _matches_auth_hosts(url: str, *, agent_name: str, auth_hosts: tuple[str, ...]) -> bool:
     parts = urlsplit(url)
     host = (parts.hostname or "").lower().rstrip(".")
     path = parts.path or "/"
-    if spec.name == "deepseek":
+    if agent_name == "deepseek":
         try:
             port = parts.port
         except ValueError:
@@ -64,7 +65,7 @@ def _matches_provider(url: str, spec: AgentSpec) -> bool:
         return parts.scheme == "http" and host == "127.0.0.1" and bool(port)
     if parts.scheme != "https":
         return False
-    for entry in spec.auth_hosts:
+    for entry in auth_hosts:
         entry = entry.lower().rstrip("/")
         entry_host, _, entry_path = entry.partition("/")
         if host != entry_host and not host.endswith("." + entry_host):
@@ -73,6 +74,10 @@ def _matches_provider(url: str, spec: AgentSpec) -> bool:
             continue
         return True
     return False
+
+
+def _matches_provider(url: str, spec: AgentSpec) -> bool:
+    return _matches_auth_hosts(url, agent_name=spec.name, auth_hosts=spec.auth_hosts)
 
 
 def extract_authorization_url(text: str, spec: AgentSpec) -> str | None:
@@ -101,27 +106,36 @@ class BrowserBridge:
 
     def _write_helper(self) -> None:
         # 子进程写入前和主进程交付前都使用同一 URL 规则，不保存被拒绝的秘密。
-        payload = f"""#!{sys.executable}
-import fcntl, json, os, sys
-from seatmux.adapters.registry import get_agent
-from seatmux.browser_bridge import _clean_url, _matches_provider
-path = {str(self.channel)!r}
-spec = get_agent({self.spec.name!r})
-try:
-    with open(path, 'a', encoding='utf-8', opener=lambda p, f: os.open(p, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)) as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX)
-        for value in sys.argv[1:16]:
-            candidate = _clean_url(value, allow_local_token=spec.name == 'deepseek')
-            if not candidate or not _matches_provider(candidate, spec):
-                continue
-            record = json.dumps({{'url': candidate}}, ensure_ascii=True) + '\\n'
-            if os.fstat(stream.fileno()).st_size + len(record) > 65536:
-                break
-            stream.write(record)
-            stream.flush()
-except OSError:
-    pass
-"""
+        python_bin = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else sys.executable
+        payload = (
+            f"#!{python_bin} -I\n"
+            "from __future__ import annotations\n"
+            "import fcntl, json, os, sys\n"
+            "from urllib.parse import parse_qs, urlsplit\n"
+            f"_MAX_URL = {_MAX_URL!r}\n"
+            f"_SECRET_QUERY_KEYS = {set(_SECRET_QUERY_KEYS)!r}\n"
+            f"_AGENT_NAME = {self.spec.name!r}\n"
+            f"_AUTH_HOSTS = {tuple(self.spec.auth_hosts)!r}\n\n"
+            + inspect.getsource(_clean_url)
+            + "\n"
+            + inspect.getsource(_matches_auth_hosts)
+            + "\n"
+            "path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'urls.jsonl')\n"
+            "try:\n"
+            "    with open(path, 'a', encoding='utf-8', opener=lambda p, f: os.open(p, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)) as stream:\n"
+            "        fcntl.flock(stream, fcntl.LOCK_EX)\n"
+            "        for value in sys.argv[1:16]:\n"
+            "            candidate = _clean_url(value, allow_local_token=_AGENT_NAME == 'deepseek')\n"
+            "            if not candidate or not _matches_auth_hosts(candidate, agent_name=_AGENT_NAME, auth_hosts=_AUTH_HOSTS):\n"
+            "                continue\n"
+            "            record = json.dumps({'url': candidate}, ensure_ascii=True) + '\\n'\n"
+            "            if os.fstat(stream.fileno()).st_size + len(record) > 65536:\n"
+            "                break\n"
+            "            stream.write(record)\n"
+            "            stream.flush()\n"
+            "except OSError:\n"
+            "    pass\n"
+        )
         self.helper.write_text(payload)
         self.helper.chmod(0o700)
         for name in ("xdg-open", "sensible-browser"):

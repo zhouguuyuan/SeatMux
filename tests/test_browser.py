@@ -34,12 +34,34 @@ async def test_cpa_navigation_accounts_and_native_tasks(tmp_path):
         stub = binaries / name
         stub.write_text("#!/bin/sh\nexit 97\n")
         stub.chmod(0o700)
-    auth_url = "https://auth.openai.com/oauth/authorize?state=synthetic-browser-test"
     stub = binaries / "codex"
     stub.write_text(
-        f"#!{sys.executable}\nimport os, subprocess, time\n"
-        f"subprocess.run([os.environ['BROWSER'], {auth_url!r}], check=True)\n"
-        "time.sleep(30)\n"
+        f"#!{sys.executable}\n" + '''
+import os, subprocess, sys
+from pathlib import Path
+from http.server import HTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlencode, urlsplit, parse_qs
+marker = Path(os.environ['CODEX_HOME']) / 'fake-connected'
+if sys.argv[-2:] == ['login', 'status']:
+    print('Logged in using ChatGPT' if marker.exists() else 'Not logged in')
+    raise SystemExit(0 if marker.exists() else 1)
+class Callback(BaseHTTPRequestHandler):
+    def do_GET(self):
+        query = parse_qs(urlsplit(self.path).query)
+        assert query['state'] == ['synthetic-browser-test']
+        assert query['code'] == ['synthetic-code']
+        marker.write_text('synthetic-only')
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'Synthetic authorization complete')
+    def log_message(self, *args): pass
+with HTTPServer(('127.0.0.1', 0), Callback) as server:
+    callback = 'http://127.0.0.1:%s/callback' % server.server_port
+    auth_url = 'https://auth.openai.com/oauth/authorize?' + urlencode({
+        'state': 'synthetic-browser-test', 'redirect_uri': callback})
+    subprocess.run([os.environ['BROWSER'], auth_url], check=True)
+    server.handle_request()
+'''
     )
     stub.chmod(0o700)
     env = {k: v for k, v in os.environ.items() if k not in {
@@ -77,86 +99,90 @@ async def test_cpa_navigation_accounts_and_native_tasks(tmp_path):
             )
             page = await browser.new_page(viewport={"width": 1440, "height": 1050}, locale="zh-CN")
             page.on("pageerror", lambda error: errors.append(str(error)))
+            from html import escape
+            from urllib.parse import parse_qs, urlencode, urlsplit
+
+            async def synthetic_consent(route):
+                query = parse_qs(urlsplit(route.request.url).query)
+                callback = query['redirect_uri'][0] + '?' + urlencode({
+                    'state': query['state'][0], 'code': 'synthetic-code'})
+                await route.fulfill(content_type='text/html', body=(
+                    '<title>合成授权测试</title><p>仅合成数据，不连接真实厂商</p>'
+                    f'<a id="consent" href="{escape(callback, quote=True)}">同意测试授权</a>'))
+
+            await page.context.route('https://auth.openai.com/**', synthetic_consent)
             await page.goto(url)
-            await expect(page.locator("#view-overview")).to_be_visible()
-            assert "#token=" not in page.url
-            assert not await page.locator("#auth-warning").is_visible()
+            await expect(page.locator('#view-run')).to_be_visible()
+            assert '#token=' not in page.url
 
             async def navigate(name):
-                await page.locator(f'a[href="#/{name}"]').first.click()
-                await expect(page.locator(f"#view-{name}")).to_be_visible()
+                aliases = {'overview': 'run', 'login': 'accounts', 'agents': 'system'}
+                if name in aliases:
+                    await page.evaluate('(route) => location.hash = "#/" + route', name)
+                else:
+                    await page.locator(f'nav a[href="#/{name}"]').click()
+                await expect(page.locator(f'#view-{aliases.get(name, name)}')).to_be_visible()
 
-            for name in (
-                "run",
-                "accounts",
-                "login",
-                "agents",
-                "quota",
-                "history",
-                "system",
-                "overview",
-            ):
+            for name in ('accounts', 'quota', 'history', 'system', 'overview', 'login', 'agents'):
                 await navigate(name)
             await page.go_back()
-            await expect(page.locator("#view-system")).to_be_visible()
+            await expect(page.locator('#view-accounts')).to_be_visible()
             await page.go_forward()
-            await expect(page.locator("#view-overview")).to_be_visible()
+            await expect(page.locator('#view-system')).to_be_visible()
             await page.reload()
-            await expect(page.locator("#view-overview")).to_be_visible()
-            assert not await page.locator("#auth-warning").is_visible()
+            await expect(page.locator('#view-system')).to_be_visible()
+            await navigate('accounts')
 
-            # 提供商卡片＋预选Agent；创建本身不发起官方认证。
-            await navigate("login")
-            provider = page.locator('#view-login [data-agent="codex"]')
-            await provider.locator(".provider-add").click()
-            await expect(page.locator("#account-agent")).to_have_value("codex")
-            await page.locator("#account-mode").select_option("managed")
-            await page.locator("#account-label").fill("界面账号 1")
-            await page.locator("#create-account").click()
-            await expect(page.locator("#account-dialog")).not_to_be_visible()
-            # 后续按需创建到第6个，不存在预设槽位或第5个上限。
-            for index in range(2, 7):
-                await page.locator("#open-add").click()
-                await page.locator("#account-agent").select_option("codex")
-                await page.locator("#account-mode").select_option("managed")
-                await page.locator("#account-label").fill(f"界面账号 {index}")
-                await page.locator("#create-account").click()
-                await expect(page.locator("#account-dialog")).not_to_be_visible()
+            # 一次连接自动创建独立账号、打开授权页、接收回调并核验，无命令或粘码。
+            for index in range(1, 7):
+                await page.locator('#open-add').click()
+                await page.locator('#account-agent').select_option('codex')
+                await expect(page.locator('#account-mode')).to_have_value('managed')
+                await page.locator('#account-label').fill(f'界面账号 {index}')
+                async with page.context.expect_page() as popup_event:
+                    await page.locator('#create-account').click()
+                popup = await popup_event.value
+                await popup.wait_for_url('https://auth.openai.com/**')
+                assert await popup.evaluate('window.opener === null')
+                await popup.locator('#consent').click()
+                await expect(page.locator('#login-status')).to_contain_text('已连接', timeout=10000)
+                await expect(page.locator('#login-advanced')).not_to_have_attribute('open', '')
+                await expect(page.locator('#command-hint')).not_to_be_visible()
+                if index == 1:
+                    await page.screenshot(path=str(tmp_path / 'connected-synthetic.png'), full_page=True)
+                await page.locator('#command-dialog .close-button').click()
             store = Store(home)
             try:
                 assert len(store.accounts()) == 6
-                assert all(not Path(a.profile).exists() for a in store.accounts())
+                assert all((Path(a.profile) / 'fake-connected').read_text() == 'synthetic-only'
+                           for a in store.accounts())
+                assert not store.inflight()
             finally:
                 store.close()
 
-            # 点击同步预开授权窗口；官方 CLI 的浏览器 helper 将地址交还前端。
-            await page.context.route("https://auth.openai.com/**", lambda route: route.fulfill(
-                content_type="text/html", body="<title>合成官方授权页</title>仅测试，不包含认证"))
+            # 再次连接的取消与弹窗受阻恢复入口。
             async with page.context.expect_page() as popup_event:
-                await page.locator("#login-next-action").click()
+                await page.locator('#view-accounts .login-action').first.click()
             popup = await popup_event.value
-            await popup.wait_for_url(auth_url)
-            assert await popup.evaluate("window.opener === null")
-            await expect(page.locator("#auth-link")).to_have_attribute("href", auth_url)
-            await page.locator("#login-cancel").click()
-            await expect(page.locator("#login-status")).to_contain_text("已取消")
-            await popup.close()
-            await page.locator("#command-dialog .close-button").click()
-
-            # 弹窗受阻仍有可点击授权链接，不要求复制命令。
-            await page.evaluate("window.__testOpen = window.open; window.open = () => null")
-            await page.locator("#login-next-action").click()
-            await expect(page.locator("#auth-link")).to_be_visible()
-            await expect(page.locator("#login-status")).to_contain_text("阻止")
+            await popup.wait_for_url('https://auth.openai.com/**')
+            await page.locator('#login-cancel').click()
+            await expect(page.locator('#login-status')).to_contain_text('已取消')
+            if not popup.is_closed():
+                await popup.close()
+            await page.locator('#command-dialog .close-button').click()
+            await page.evaluate('window.__testOpen = window.open; window.open = () => null')
+            await page.locator('#view-accounts .login-action').first.click()
+            await expect(page.locator('#auth-link')).to_be_visible()
+            await expect(page.locator('#login-status')).to_contain_text('阻止')
             async with page.context.expect_page() as fallback_event:
-                await page.locator("#auth-link").click()
+                await page.locator('#auth-link').click()
             fallback = await fallback_event.value
-            await fallback.wait_for_url(auth_url)
-            await page.locator("#login-cancel").click()
-            await expect(page.locator("#login-status")).to_contain_text("已取消")
+            await fallback.wait_for_url('https://auth.openai.com/**')
+            await page.locator('#login-cancel').click()
+            await expect(page.locator('#login-status')).to_contain_text('已取消')
             await fallback.close()
-            await page.locator("#command-dialog .close-button").click()
-            await page.evaluate("window.open = window.__testOpen; delete window.__testOpen")
+            await page.locator('#command-dialog .close-button').click()
+            await page.evaluate('window.open = window.__testOpen; delete window.__testOpen')
             store = Store(home)
             try:
                 assert not store.inflight()
@@ -194,13 +220,16 @@ async def test_cpa_navigation_accounts_and_native_tasks(tmp_path):
             await page.locator("#accounts-list-view").click()
             await expect(page.locator("#account-grid")).to_have_class("account-grid list-view")
             await page.locator("#accounts-card-view").click()
-            await navigate("login")
-            await page.locator('#view-login [data-agent="claude"] .provider-add').click()
+            await navigate("accounts")
+            await page.locator('#open-add').click()
+            await page.locator('#account-agent').select_option('claude')
             await expect(page.locator("#account-mode")).to_have_value("managed")
             await page.locator("#account-dialog .close-button").click()
 
             await navigate("run")
             await page.locator("#run-prompt").fill("只存在内存的草稿")
+            if not await page.locator('#run-advanced').evaluate('node => node.open'):
+                await page.locator('#run-advanced summary').click()
             await page.locator("#run-cwd").fill(str(workspace))
             await navigate("quota")
             await navigate("run")
@@ -250,7 +279,10 @@ for line in sys.stdin:
                 account = Account('fixture','antigravity',profile=str(home / 'profiles' / 'fixture'),
                                   executable=str(binary),label='合成测试 CLI')
                 store.add_account(account)
-                validate_profile(account,home,create=True)
+                profile = validate_profile(account,home,create=True)
+                token = profile / '.gemini' / 'antigravity-cli' / 'antigravity-oauth-token'
+                token.parent.mkdir(parents=True, exist_ok=True)
+                token.write_text('synthetic-only')
                 store.save_quota(
                     QuotaSnapshot(
                         "fixture",
@@ -272,6 +304,9 @@ for line in sys.stdin:
                 )
             finally:
                 store.close()
+            # 合成凭据不能走生产 HTTP；额度由 fake CLI 提供，仍验证服务端周期刷新。
+            response = await page.request.patch(url + 'api/settings', data={"health_interval": 1, "quota_transport": "cli"})
+            assert response.status == 200
             await page.reload()
             await expect(page.locator("#view-run")).to_be_visible()
             await navigate("accounts")
@@ -283,8 +318,7 @@ for line in sys.stdin:
             await page.locator("#account-prev").click()
             await navigate("quota")
             quota_card = page.locator('#view-quota [data-account="fixture"]')
-            await expect(quota_card).to_contain_text("已过期")
-            await quota_card.locator(".refresh-action").click()
+            # 无需手动点击，过期额度在打开页面后自动更新。
             await expect(quota_card).to_contain_text("42%", timeout=10000)
             await expect(quota_card).to_contain_text("0%")
 
@@ -292,15 +326,38 @@ for line in sys.stdin:
             await page.locator("#run-agent").select_option("antigravity")
             await page.locator("#run-account").select_option("fixture")
             await page.locator("#run-model").fill("gemini-synthetic")
+            if not await page.locator('#run-advanced').evaluate('node => node.open'):
+                await page.locator('#run-advanced summary').click()
             await page.locator("#run-cwd").fill(str(workspace))
-            await page.locator("#run-prompt").fill("HELLO")
+            prompt = '  HELLO\n' + '长文本合成验收' * 180 + '\n<img src=x onerror=window.__reply_xss=1>'
+            await page.locator('#run-prompt').fill(prompt)
+            await page.locator('#run-prompt').press('End')
+            await page.locator('#run-prompt').press('Enter')
+            prompt += '\n'
+            await expect(page.locator('#job-list .job-card')).to_have_count(0)
+            async with page.expect_response(lambda r: r.url.endswith('/api/runs') and r.request.method == 'POST') as submitted:
+                await page.locator('#run-prompt').press('Control+Enter')
+            assert (await submitted.value).request.post_data_json['prompt'] == prompt
+            await expect(page.locator('#job-list .job-card')).to_have_count(1)
+            latest = page.locator('#job-list .job-card').first
+            await expect(latest.locator('.job-result')).to_have_text('已完成', timeout=10000)
+            await expect(page.locator('#run-result-body')).to_have_text('浏览器夹具：' + prompt)
+            assert await page.locator('#run-result-body img').count() == 0
+            assert await page.evaluate('window.__reply_xss === undefined')
+            await page.screenshot(path=str(tmp_path / 'reply-synthetic.png'), full_page=True)
+            # 接口拒绝留在结果区，不能继续显示上一次成功或恢复旧输入。
+            async def reject_run(route):
+                await route.fulfill(status=400, content_type='application/json', body='{"error":{"code":"synthetic_rejection","message":"合成拒绝，请修改输入"}}')
+            await page.route('**/api/runs', reject_run)
+            await page.locator('#run-prompt').fill('失败后保留的新输入')
             await page.locator('#run-form button[type="submit"]').click()
-            latest = page.locator("#view-run .job-card").filter(has_text="运行任务").first
-            await expect(latest.locator(".job-result")).to_have_text("已完成", timeout=10000)
-            await expect(latest.locator(".view-job")).to_be_visible()
-            await latest.locator(".view-job").click()
-            await expect(page.locator("#job-output")).to_contain_text("浏览器夹具：HELLO")
-            await page.locator("#result-dialog .close-button").click()
+            await expect(page.locator('#run-result-title')).to_have_text('发送失败')
+            await expect(page.locator('#run-result-body')).to_contain_text('合成拒绝')
+            await expect(page.locator('#run-copy')).not_to_be_visible()
+            await page.locator('#run-prompt').fill('临时编辑')
+            await page.locator('#run-retry').click()
+            await expect(page.locator('#run-prompt')).to_have_value('失败后保留的新输入')
+            await page.unroute('**/api/runs', reject_run)
             await navigate("history")
             await expect(page.locator("#view-history")).not_to_contain_text(
                 "HISTORY_BODY_MUST_NOT_EXIST"
@@ -343,9 +400,11 @@ for line in sys.stdin:
             assert marker.read_text() == "preserve"
             await expect(page.locator('#view-accounts [data-account="fixture"]')).to_be_visible()
             await navigate("run")
-            latest = page.locator("#view-run .job-card").filter(has_text="运行任务").first
-            await latest.locator(".cancel-job").click()
-            await expect(latest.locator(".cancel-job")).not_to_be_visible()
+            latest = page.locator('#job-list .job-card').first
+            await page.locator('#run-stop').click()
+            await expect(latest.locator('.cancel-job')).not_to_be_visible()
+            await expect(page.locator('#run-result-title')).to_have_text('已停止')
+            await expect(page.locator('#run-prompt')).to_have_value('SLOW')
             assert all(not Path(f'/proc/{pid}').exists() for pid in native_pids)
             store = Store(home)
             try:
@@ -378,6 +437,9 @@ for line in sys.stdin:
             await page.locator('nav a[href="#/run"]').click()
             await expect(page.locator("#view-run")).to_be_visible()
             await expect(page.locator("#sidebar-scrim")).not_to_be_visible()
+            await page.locator('#run-cwd').fill('/path/to/your-project')
+            await expect(page.locator('#run-cwd-summary')).to_have_text('/path/to/your-project')
+            await page.locator('#run-advanced summary').click()
             await page.screenshot(
                 path=str(tmp_path / "mobile.png"), full_page=True, animations="disabled"
             )
@@ -388,15 +450,14 @@ for line in sys.stdin:
             bad_page = await isolated.new_page()
             bad_page.on("pageerror", lambda error: errors.append(str(error)))
             await bad_page.goto(url)
-            await expect(bad_page.locator("#view-overview")).to_be_visible()
-            await expect(bad_page.locator("#provider-grid .provider-card")).to_have_count(3)
+            await expect(bad_page.locator('#view-run')).to_be_visible()
+            await expect(bad_page.locator('#run-agent option')).to_have_count(3)
             assert await bad_page.evaluate("sessionStorage.getItem('seatmux-token')") is None
             assert not errors, errors
             # 使用同一端口重启服务；页面不需要新令牌或特殊启动链接。
             server.send_signal(signal.SIGINT)
             await asyncio.wait_for(server.wait(), 10)
             assert not (await stderr_task).decode(errors="replace")
-            from urllib.parse import urlsplit
             server = await asyncio.create_subprocess_exec(
                 sys.executable, "-m", "seatmux", "--home", str(home), "ui", "--port",
                 str(urlsplit(url).port), "--no-open", stdout=asyncio.subprocess.PIPE,
@@ -414,7 +475,7 @@ for line in sys.stdin:
                         raise
                 await asyncio.sleep(.05)
             await bad_page.reload()
-            await expect(bad_page.locator("#provider-grid .provider-card")).to_have_count(3)
+            await expect(bad_page.locator('#run-agent option')).to_have_count(3)
             assert not errors, errors
             await isolated.close()
             await browser.close()

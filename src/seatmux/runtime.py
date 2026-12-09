@@ -177,21 +177,32 @@ class ProcessResult:
     status: str = "completed"
 
 
-async def terminate_process(process: asyncio.subprocess.Process, grace: float = 0.3) -> None:
-    """只对start_new_session创建的自有进程组使用；同时回收持有pipe的子孙。"""
+async def terminate_process(process: asyncio.subprocess.Process, grace: float = 0.3) -> str:
+    """回收自有进程组；返回实际信号操作与真实退出码共同证明的清理结果。"""
+    running = process.returncode is None
+    sent_term = False
     try:
         os.killpg(process.pid, signal.SIGTERM)
+        sent_term = True
     except ProcessLookupError:
         pass
     try:
         await asyncio.wait_for(process.wait(), grace)
     except TimeoutError:
         pass
+    killed_main = process.returncode is None
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
     await process.wait()
+    if killed_main:
+        return "killed"
+    if process.returncode == 0:
+        return "exited"
+    if running and sent_term and process.returncode == -signal.SIGTERM:
+        return "terminated"
+    return "failed"
 
 
 async def run_process(
@@ -203,20 +214,28 @@ async def run_process(
     timeout: float = 300,
     max_output_bytes: int = 8388608,
     umask: int = -1,
+    deadline: float | None = None,
 ) -> ProcessResult:
     if timeout <= 0 or max_output_bytes <= 0:
         raise SeatMuxError("invalid_process_limits", "进程超时和输出上限必须为正数")
+    loop = asyncio.get_running_loop()
+    deadline = min(loop.time() + timeout, deadline) if deadline is not None else loop.time() + timeout
+    if loop.time() >= deadline:
+        return ProcessResult(status="timeout")
     try:
-        process = await asyncio.create_subprocess_exec(
-            *argv,
-            cwd=cwd,
-            env=env,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
-            umask=umask,
-        )
+        async with asyncio.timeout_at(deadline):
+            process = await asyncio.create_subprocess_exec(
+                *argv,
+                cwd=cwd,
+                env=env,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+                umask=umask,
+            )
+    except TimeoutError:
+        return ProcessResult(status="timeout")
     except OSError as exc:
         raise SeatMuxError("spawn_failed", f"无法启动官方CLI：{redact(str(exc))}", 69) from exc
     out, err = bytearray(), bytearray()
@@ -251,27 +270,33 @@ async def run_process(
     ]
     status = "completed"
     try:
-        async with asyncio.timeout(timeout):
+        async with asyncio.timeout_at(deadline):
             await asyncio.gather(*tasks)
     except TimeoutError:
         status = "timeout"
-        await terminate_process(process)
     except OutputLimit:
         status = "output_limit"
-        await terminate_process(process)
-    except asyncio.CancelledError:
-        await asyncio.shield(terminate_process(process))
-        raise
-    except BaseException:
-        await terminate_process(process)
-        raise
     finally:
-        for task in tasks:
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        # 即使leader正常退出，也不留下它派生的后台进程。
-        await terminate_process(process)
+        async def cleanup():
+            # 即使leader正常退出，也不留下它派生的后台进程。
+            try:
+                await terminate_process(process)
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+        cleanup_task = asyncio.create_task(cleanup(), name="seatmux.process.cleanup")
+        cancelled = False
+        while True:
+            try:
+                await asyncio.shield(cleanup_task)
+                break
+            except asyncio.CancelledError:
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError
     return ProcessResult(
         out.decode(errors="replace"),
         redact(err.decode(errors="replace")),

@@ -16,7 +16,18 @@ from seatmux.models import Account, SeatMuxError
 
 _BWRAP = "bwrap"
 _NAMESPACE_BINARY = "/opt/seatmux/agy"
+_NAMESPACE_BRIDGE = "/opt/seatmux/bridge"
 _PATH_ENV_NAMES = {"LANG", "TZ", "TERM", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"}
+
+
+def launch_error(stderr: str) -> str | None:
+    """仅分类已知隔离启动失败，不将可能含认证地址的原始stderr公开。"""
+    value = stderr.lower()
+    if "bwrap" in value and any(text in value for text in (
+        "operation not permitted", "permission denied", "no permissions to create",
+    )):
+        return "isolation_permission_denied"
+    return None
 
 
 def available() -> bool:
@@ -184,6 +195,26 @@ def validate_profile(
     return profile
 
 
+# 与远端显式workspace控制共享的隐私边界：只暴露具体项目，不挂载宿主.claude根。
+_CLAUDE_PRIVATE_DIRS = frozenset({
+    "projects", "sessions", "session", "session-env", "shell-snapshots", "todos",
+    "tasks", "teams", "jobs", "state", "daemon", "debug", "backups", "cache",
+    "file-history", "history", "telemetry", "usage-data", "memory", "plans",
+    "paste-cache", "downloads", "tmp", "artifacts", "instruction-history",
+    "feedback", "plugins", "worktrees", "PROJECT_MEMORY", "credentials", "auth",
+    "keyring", "keyrings",
+})
+
+
+def _claude_project(path: Path, root: Path) -> bool:
+    relative = path.relative_to(root)
+    if not relative.parts:
+        return False
+    first = relative.parts[0]
+    return not (first.startswith((".", "settings", "claudex.settings", "history", "stats-", "daemon."))
+                or first in _CLAUDE_PRIVATE_DIRS or not (root / first).is_dir())
+
+
 def _safe_workspace(
     workspace: str | Path,
     *,
@@ -205,8 +236,12 @@ def _safe_workspace(
         Path("/root"),
     }:
         raise _error("unsafe_workspace", "workspace不能暴露宿主运行目录或覆盖隔离挂载点")
-    if not path.is_dir() or _dangerous_path(path, _passwd_home()):
-        raise _error("unsafe_workspace", "workspace不是安全的已存在目录")
+    home = _passwd_home()
+    claude_root = home / ".claude"
+    unsafe = (not _claude_project(path, claude_root) if path.is_relative_to(claude_root)
+              else _dangerous_path(path, home))
+    if not path.is_dir() or unsafe:
+        raise _error("unsafe_workspace", "workspace不是安全的已存在项目目录；认证/会话不可暴露")
     all_protected = [state_home, profile, *_protected(protected_paths)]
     if any(_overlap(path, other) for other in all_protected):
         raise _error("workspace_overlap", "workspace不能与state/profile或其它保护路径重叠")
@@ -232,6 +267,8 @@ def prepare_agy_launch(
     state_home: str | Path,
     workspace: str | Path | None = None,
     protected_paths: tuple[str | Path, ...] = (),
+    private_runtime: bool = False,
+    browser_bridge_dir: str | Path | None = None,
 ) -> tuple[list[str], dict[str, str], str]:
     """生成隔离argv/env及宿主启动cwd；namespace内工作目录由bwrap设置。"""
 
@@ -248,6 +285,17 @@ def prepare_agy_launch(
         raise _error("invalid_executable", f"官方agy二进制不可用：{exc}") from exc
     if not executable.is_file():
         raise _error("invalid_executable", "argv[0]不是官方agy文件")
+
+    bridge_dir: Path | None = None
+    if browser_bridge_dir is not None:
+        raw_bridge = _absolute(browser_bridge_dir, "browser_bridge_dir")
+        if _has_symlink_component(raw_bridge):
+            raise _error("unsafe_path", "browser_bridge_dir包含符号链接，拒绝路径逃逸")
+        bridge_dir = _canonical(raw_bridge, "browser_bridge_dir", strict=True)
+        if not bridge_dir.is_dir() or bridge_dir.stat().st_uid != os.getuid():
+            raise _error("unsafe_path", "browser_bridge_dir必须是当前用户拥有的目录")
+        if stat.S_IMODE(bridge_dir.stat().st_mode) != 0o700:
+            raise _error("unsafe_path", "browser_bridge_dir权限必须为0700")
 
     home = _passwd_home()
     namespace_workspace = None
@@ -269,8 +317,10 @@ def prepare_agy_launch(
         XDG_CACHE_HOME=str(home / ".cache"),
         XDG_RUNTIME_DIR=f"/run/user/{os.getuid()}",
         TMPDIR="/tmp",
-        BROWSER="/usr/bin/false",
-        PATH="/usr/local/bin:/usr/bin:/bin",
+        BROWSER=f"{_NAMESPACE_BRIDGE}/browser-helper" if bridge_dir is not None else "/usr/bin/false",
+        PATH=f"{_NAMESPACE_BRIDGE}:/usr/local/bin:/usr/bin:/bin"
+        if bridge_dir is not None
+        else "/usr/local/bin:/usr/bin:/bin",
     )
 
     command = [
@@ -311,6 +361,24 @@ def prepare_agy_launch(
         str(profile),
         str(home),
     ]
+    if bridge_dir is not None:
+        command += ["--bind", str(bridge_dir), _NAMESPACE_BRIDGE]
+    if private_runtime:
+        # 会话状态随namespace销毁；认证原位挂载，可由官方CLI写回，不读取或复制token。
+        data = profile / ".gemini" / "antigravity-cli"
+        token = data / "antigravity-oauth-token"
+        if _has_symlink_component(token) or not token.is_file():
+            raise _error("auth_required", "并行任务需要所选账号已有官方认证存储；请先官方登录")
+        runtime = home / ".gemini" / "antigravity-cli"
+        command += ["--perms", "0700", "--tmpfs", str(runtime),
+                    "--bind", str(token), str(runtime / token.name)]
+        for name in ("bin", "builtin", "installation_id", "settings.json"):
+            resource = data / name
+            if resource.exists() or resource.is_symlink():
+                valid_kind = resource.is_dir() if name in {"bin", "builtin"} else resource.is_file()
+                if _has_symlink_component(resource) or not valid_kind:
+                    raise _error("unsafe_path", "官方静态资源须为所选profile内的真实文件或目录")
+                command += ["--ro-bind", str(resource), str(runtime / name)]
     if namespace_workspace is not None:
         command += ["--bind", str(namespace_workspace), str(namespace_workspace)]
         host_cwd = str(namespace_workspace)

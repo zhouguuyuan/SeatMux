@@ -11,6 +11,7 @@ from pathlib import Path
 
 from seatmux.adapters.native import execute_native, query_quota
 from seatmux.adapters.registry import AGENTS, get_agent
+from seatmux.checks import CheckBudget, SharedChecks
 from seatmux.models import Account, QuotaSnapshot, RunRequest, RunResult, SeatMuxError, model_group
 from seatmux.runtime import build_environment, official_command
 from seatmux.selector import select_account
@@ -44,7 +45,7 @@ def register_account(
     profile=None,
     executable=None,
     mode="managed",
-    max_parallel=1,
+    max_parallel=None,
     allowed_env=(),
     require_supported=False,
 ):
@@ -53,8 +54,8 @@ def register_account(
         raise SeatMuxError("oauth_profile_required", "只支持独立managed OAuth账号，不再新增current绑定。")
     if allowed_env:
         raise SeatMuxError("oauth_env_forbidden", "OAuth-only不接受认证环境放行。")
-    if max_parallel != 1:
-        raise SeatMuxError("invalid_parallel_limit", "每个OAuth profile仅支持一个原生进程。")
+    if max_parallel is None:
+        max_parallel = 0 if spec.name == "antigravity" else 1
     if require_supported and mode == "managed" and not managed_supported(spec):
         raise SeatMuxError(
             "auth_isolation_unavailable", "该Agent独立认证隔离未验证；不能把多个别名当多个账号"
@@ -87,9 +88,9 @@ def account_rows(store):
         snapshots = []
         for group in ("gemini", "3p") if account.agent == "antigravity" else ():
             q = store.quota(account.name, group) or QuotaSnapshot(
-                account.name, group, error="not_measured"
+                account.name, group, observed_at=0.0, ttl=0.0, error="not_measured"
             )
-            snapshots.append(dict(asdict(q), available=q.available()))
+            snapshots.append(dict(asdict(q), available=q.available(), fresh=q.is_fresh()))
         rows.append(
             dict(
                 asdict(account),
@@ -107,74 +108,63 @@ def account_rows(store):
     return rows
 
 
-class QuotaPool:
-    """当前事件循环的额度预算与在途查询；共享查询拥有独立连接和消费者生命周期。"""
+class QuotaPool(SharedChecks):
+    """共享检查预算；额度不消耗生成槽，主动登录仍互斥。"""
 
-    def __init__(self, home, concurrency=3):
-        if isinstance(concurrency, bool) or not isinstance(concurrency, int) or not 1 <= concurrency <= 8:
-            raise ValueError("额度并发数必须为1–8的整数")
+    def __init__(self, home, concurrency=None, *, budget=None):
         self.home = Path(home)
-        self.concurrency = concurrency
-        self.semaphore = asyncio.Semaphore(concurrency)
-        self.pending = {}
-        self.closed = False
+        if concurrency is None:
+            from seatmux.settings import read_settings
+            concurrency = read_settings(home)["check_parallelism"]
+        if type(concurrency) is not int or concurrency < 1:
+            raise ValueError("额度并发数必须为正整数")
+        super().__init__(budget or CheckBudget(concurrency))
 
     async def query(self, spec, account, group, protected):
-        if self.closed:
-            raise SeatMuxError("service_stopping", "额度查询服务正在关闭")
-        key = (account.name, group)
-        entry = self.pending.get(key)
-        if entry is None:
-            entry = {"task": asyncio.create_task(
-                self._query(spec, account, group, protected), name=f"seatmux.quota.{account.name}"
-            ), "waiters": 0}
-            self.pending[key] = entry
-        entry["waiters"] += 1
+        store = Store(self.home)
         try:
-            # 一个页面取消等待，不应杀掉其他任务仍在使用的官方查询。
-            return await asyncio.shield(entry["task"])
+            epoch = store.auth_epoch(account.name)
         finally:
-            entry["waiters"] -= 1
-            if entry["waiters"] == 0:
-                if self.pending.get(key) is entry:
-                    self.pending.pop(key)
-                if not entry["task"].done():
-                    entry["task"].cancel()
-                await asyncio.gather(entry["task"], return_exceptions=True)
+            store.close()
+        results = await self.call((account.name, "usage"), epoch,
+                                  lambda: self._query(spec, account, group, protected, epoch))
+        return results.get(group) or QuotaSnapshot(account.name, group, error="quota_unavailable")
 
-    async def _query(self, spec, account, group, protected):
+    async def _query(self, spec, account, group, protected, epoch):
         async with self.semaphore:
             store = Store(self.home)
             lease = None
+            observed = {}
+            started = time.time()
             try:
                 try:
+                    if store.auth_epoch(account.name) != epoch:
+                        raise SeatMuxError("account_changed", "账号状态已变化，请重新查询")
                     if spec.quota_supported:
-                        _, lease = store.reserve(spec.name, group, account.name)
+                        _, lease = store.reserve(spec.name, group, account.name, purpose="observe")
                     snapshot = await query_quota(
                         spec, account, group, str(Path.cwd()),
                         state_home=self.home, protected_paths=protected,
+                        on_snapshot=lambda item: observed.update({item.group: item}),
                     )
                 except SeatMuxError as exc:
                     snapshot = QuotaSnapshot(account.name, group, error=exc.code)
                     if exc.code == "account_busy":
-                        return snapshot  # 忙碌是本次未探测，不覆盖上次真实快照。
+                        return {item: replace(snapshot, group=item) for item in ("gemini", "3p")}
                 except Exception:
                     snapshot = QuotaSnapshot(account.name, group, error="quota_probe_failed")
-                finally:
-                    if lease is not None:
-                        store.release(lease)
-                store.save_quota(snapshot)
-                return snapshot
+                observed.setdefault(group, snapshot)
+                results = {}
+                for item, value in observed.items():
+                    value = replace(value, checked_at=started, observed_at=min(value.observed_at, started))
+                    saved = store.save_quota(value, epoch=epoch)
+                    results[item] = (store.quota(account.name, item) or value) if saved else replace(
+                        value, error="account_changed", check_error="account_changed")
+                return results
             finally:
+                if lease is not None:
+                    store.release(lease)
                 store.close()
-
-    async def close(self):
-        self.closed = True
-        tasks = [entry["task"] for entry in self.pending.values()]
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        self.pending.clear()
 
 
 async def refresh_quotas(store, spec, group, names=None, *, pool=None, on_progress=None):
@@ -213,7 +203,7 @@ async def refresh_quotas(store, spec, group, names=None, *, pool=None, on_progre
             available = snapshot.available()
             items[index].update(
                 status="skipped" if snapshot.error == "account_busy" else
-                "success" if available else "error",
+                "success" if snapshot.error is None and snapshot.windows else "error",
                 error=snapshot.error, available=available,
             )
             report()
@@ -229,7 +219,8 @@ async def refresh_quotas(store, spec, group, names=None, *, pool=None, on_progre
     return snapshots
 
 
-async def run_request(store, request: RunRequest, *, quota_pool=None):
+async def reserve_request(store, request: RunRequest, *, quota_pool=None, require_quota=True, exclude=()):
+    """任务与交互模型会话共用官方刷新和原子租约，不另建选号器。"""
     spec = get_agent(request.agent)
     if not math.isfinite(request.timeout) or request.timeout <= 0:
         raise SeatMuxError("invalid_timeout", "timeout必须是有限正数", 2)
@@ -242,57 +233,130 @@ async def run_request(store, request: RunRequest, *, quota_pool=None):
     if request.account == "auto":
         group = model_group(spec.name, request.model)
         if spec.quota_supported:
-            stale = {
-                a.name
-                for a in store.accounts(spec.name)
-                if a.enabled
-                and (
-                    store.quota(a.name, group) is None or not store.quota(a.name, group).available()
-                )
-            }
+            now = time.time()
+            stale = set()
+            for candidate in store.accounts(spec.name):
+                if not candidate.enabled:
+                    continue
+                snapshot = store.quota(candidate.name, group)
+                if snapshot is None or not snapshot.is_fresh(now):
+                    stale.add(candidate.name)
             if stale:
                 await refresh_quotas(store, spec, group, stale, pool=quota_pool)
-    account, lease = select_account(store, request)
-    result = None
-    started = time.monotonic()
-    try:
-        async with asyncio.timeout(request.timeout):
-            if spec.backend == "native":
-                from seatmux.verification import oauth_accepted, probe_account
+    account, lease = select_account(
+        store, request, require_quota=require_quota or spec.quota_supported, exclude=exclude,
+    )
+    return spec, request, account, lease
 
+
+async def _reserve_gateway(store, request, quota_pool, deadline):
+    """仅准备阶段考察账号；业务执行绝不放进此循环。"""
+    from seatmux.verification import oauth_accepted, probe_account
+
+    spec = get_agent(request.agent)
+    if spec.quota_supported or spec.backend != "native":
+        return await reserve_request(store, request, quota_pool=quota_pool)
+    rejected = {}
+    configuration_errors = {"invalid_profile", "profile_missing", "oauth_config_conflict", "agent_not_installed"}
+    while True:
+        try:
+            spec, prepared, account, lease = await reserve_request(
+                store, request, quota_pool=quota_pool, require_quota=False, exclude=rejected,
+            )
+        except SeatMuxError as exc:
+            name = getattr(exc, "account_name", None)
+            if name is not None and name not in rejected and exc.code in configuration_errors:
+                rejected[name] = exc.code
+                continue
+            if rejected and exc.code == "no_eligible_account":
+                reasons = ", ".join(f"{name}: {reason}" for name, reason in rejected.items())
+                raise SeatMuxError("no_available_account", "官方认证核验未找到可用账号：" + reasons) from exc
+            raise
+        accepted = False
+        try:
+            if asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError
+            verification = await probe_account(
+                spec, account, state_home=store.home, protected_paths=protected_paths(store),
+                cwd=prepared.cwd, timeout=min(20.0, deadline - asyncio.get_running_loop().time()),
+            )
+            store.save_verification(account.name, verification)
+            accepted = oauth_accepted(verification)
+            if accepted:
+                return spec, prepared, account, lease
+            rejected[account.name] = (verification.get("error") or {}).get("code", "auth_unknown")
+        except SeatMuxError as exc:
+            if exc.code not in configuration_errors:
+                raise
+            # 核验命令尚未交付业务 prompt；缺失的账号专用 CLI 不能挡住其他合法候选。
+            rejected[account.name] = exc.code
+        finally:
+            if not accepted:
+                store.release(lease)
+
+
+async def run_request(store, request: RunRequest, *, quota_pool=None, gateway=False,
+                      permission_handler=None):
+    if not math.isfinite(request.timeout) or request.timeout <= 0:
+        raise SeatMuxError("invalid_timeout", "timeout必须是有限正数", 2)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    deadline = started + request.timeout
+    try:
+        async with asyncio.timeout_at(deadline):
+            if gateway:
+                spec, request, account, lease = await _reserve_gateway(store, request, quota_pool, deadline)
+            else:
+                spec, request, account, lease = await reserve_request(
+                    store, request, quota_pool=quota_pool,
+                )
+    except TimeoutError as exc:
+        # 尚未取得执行账号；沿用错误路径，不能伪造 account=auto 的任务结果。
+        raise SeatMuxError("timeout", "任务总时限已到，尚未完成选号。") from exc
+    result = None
+    try:
+        if loop.time() >= deadline:
+            raise TimeoutError
+        if spec.backend == "native":
+            from seatmux.verification import oauth_accepted, probe_account
+
+            verification = None
+            if not gateway:
                 verification = await probe_account(
                     spec, account, state_home=store.home, protected_paths=protected_paths(store),
-                    cwd=request.cwd, timeout=min(20.0, request.timeout),
+                    cwd=request.cwd, timeout=min(20.0, deadline - loop.time()),
                 )
                 store.save_verification(account.name, verification)
-                if not oauth_accepted(verification):
-                    result = RunResult(agent=spec.name, account=account.name, model=request.model,
-                                       error=verification["error"],
-                                       duration_seconds=time.monotonic() - started)
-                    return result
-                result = await execute_native(
-                    spec, account, request, state_home=store.home,
-                    protected_paths=protected_paths(store),
-                )
+            if loop.time() >= deadline or ((verification or {}).get("error") or {}).get("code") == "timeout":
+                raise TimeoutError
+            if verification is not None and not oauth_accepted(verification):
+                result = RunResult(agent=spec.name, account=account.name, model=request.model,
+                                   error=verification["error"])
             else:
-                from seatmux.adapters.acp import execute_acp
-
-                result = await execute_acp(
-                    official_command(spec, account, spec.run_args), request, account,
-                    build_environment(spec, account), state_home=store.home,
-                    protected_paths=protected_paths(store),
+                result = await execute_native(
+                    spec, account, request,
+                    state_home=store.home, protected_paths=protected_paths(store),
+                    deadline=deadline,
                 )
+        else:
+            from seatmux.adapters.acp import execute_acp
+
+            result = await execute_acp(
+                official_command(spec, account, spec.run_args), request, account,
+                build_environment(spec, account), state_home=store.home,
+                protected_paths=protected_paths(store), deadline=deadline,
+                permission_handler=permission_handler,
+            )
     except TimeoutError:
         result = RunResult(agent=spec.name, account=account.name, model=request.model,
-                           status="timeout", error={"code": "timeout", "message": "任务总时限已到。"},
-                           duration_seconds=time.monotonic() - started)
+                           status="timeout", error={"code": "timeout", "message": "任务总时限已到。"})
     except asyncio.CancelledError:
         # 已获取租约的执行尝试应留下取消摘要，但不臆测官方退出码或保存正文。
-        result = RunResult(
-            agent=spec.name, account=account.name, model=request.model, status="cancelled",
-            duration_seconds=time.monotonic() - started,
-        )
+        result = RunResult(agent=spec.name, account=account.name, model=request.model,
+                           status="cancelled")
         raise
     finally:
+        if result is not None:
+            result.duration_seconds = loop.time() - started
         store.release(lease, result)
     return result

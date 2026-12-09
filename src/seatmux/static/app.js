@@ -6,6 +6,8 @@
     route: 'overview', accountPage: 1, accountPageSize: 12, accountView: 'cards', quotaGroup: 'gemini',
     quotaBatchMessage: '', quotaSubmitting: new Set(), drafts: new Map(), jobFilter: 'all', selectedJob: null,
     jobsFlight: null, jobsVersion: 0, pollFailures: 0, accountsVersion: 0, agentsVersion: 0, historyVersion: 0, selectorSignature: '',
+    initializing: true, loaded: { agents: false, accounts: false, context: false }, jobsConnected: false, contextFlight: null,
+    editedFields: new Set(), detailVersion: 0, detailLoading: null, selectedResultKey: null, selectedDetail: null,
     verifySubmitting: new Set(), installationSubmitting: false,
     jobCounts: { running: 0, queued: 0 }, jobLimits: null, historyPage: 1, historyPageSize: 20, historyData: null,
     detailAccount: null, loginNextAccount: null, confirmAction: null, pollTimer: null,
@@ -18,12 +20,13 @@
     overviewStats: $('overview-stats'), overviewAccounts: $('overview-accounts'), overviewRuns: $('overview-runs'),
     accountGrid: $('account-grid'), accountCount: $('account-count'), accountEmpty: $('account-empty'), accountSearch: $('account-search'), accountAgentFilter: $('account-agent-filter'), accountEnabledFilter: $('account-enabled-filter'), accountBusyFilter: $('account-busy-filter'), accountBatch: $('account-batch'), accountSelectedCount: $('account-selected-count'), accountPageSummary: $('account-page-summary'), accountPage: $('account-page'), accountPrev: $('account-prev'), accountNext: $('account-next'), accountPageSize: $('account-page-size'), accountsRefresh: $('accounts-refresh'),
     runForm: $('run-form'), runAgent: $('run-agent'), runAccount: $('run-account'), runModel: $('run-model'), runCwd: $('run-cwd'), runTimeout: $('run-timeout'), runPrompt: $('run-prompt'), jobList: $('job-list'),
-    providerGrid: $('provider-grid'), loginNext: $('login-next'), loginNextText: $('login-next-text'), loginNextAction: $('login-next-action'), capabilityGrid: $('agent-capability-grid'),
+    runResultPanel: $('run-result-panel'), runResultTitle: $('run-result-title'), runResultMeta: $('run-result-meta'), runResultStatus: $('run-result-status'), runResultBody: $('run-result-body'), runStop: $('run-stop'), runRetry: $('run-retry'), runCopy: $('run-copy'), runDiagnostics: $('run-diagnostics'), runDiagnosticsList: $('run-diagnostics-list'), runCwdSummary: $('run-cwd-summary'),
+    providerGrid: $('provider-grid'), loginNext: $('login-next'), loginNextText: $('login-next-text'), loginNextAction: $('login-next-action'), capabilityGrid: $('agent-capability-grid'), loginRetry: $('login-retry'), loginSteps: $('login-steps'),
     quotaGroup: $('quota-group'), quotaGrid: $('quota-grid'), quotaBusyNote: $('quota-busy-note'), refreshQuotaAll: $('refresh-quota-all'),
     historyAgent: $('history-agent-filter'), historyAccount: $('history-account-filter'), historyStatus: $('history-status-filter'), historyBody: $('history-table-body'), historyEmpty: $('history-empty'), historySummary: $('history-summary'), historyPage: $('history-page'), historyPrev: $('history-prev'), historyNext: $('history-next'),
-    systemDetails: $('system-details'), accountDialog: $('account-dialog'), accountForm: $('account-form'), accountAgent: $('account-agent'), accountMode: $('account-mode'), accountLabel: $('account-label'), accountName: $('account-name'), modeHelp: $('mode-help'), accountFormError: $('account-form-error'),
+    systemDetails: $('system-details'), accountDialog: $('account-dialog'), accountForm: $('account-form'), accountAgent: $('account-agent'), accountMode: $('account-mode'), accountLabel: $('account-label'), accountName: $('account-name'), modeHelp: $('mode-help'), accountFormError: $('account-form-error'), accountsAddInline: $('accounts-add-inline'),
     detailDialog: $('account-detail-dialog'), detailForm: $('account-detail-form'), detailTitle: $('detail-title'), detailList: $('account-detail-list'), detailLabel: $('detail-label'), detailLogin: $('detail-login'), detailError: $('detail-error'),
-    confirmDialog: $('confirm-dialog'), confirmForm: $('confirm-form'), confirmTitle: $('confirm-title'), confirmMessage: $('confirm-message'), confirmAction: $('confirm-action'), commandDialog: $('command-dialog'), commandMessage: $('command-message'), commandHint: $('command-hint'), commandDoc: $('command-doc'), loginStatus: $('login-status'), authLink: $('auth-link'), loginCancel: $('login-cancel'), loginTerminal: $('login-terminal'), loginCommand: $('login-command'), copyCommand: $('copy-command'), resultDialog: $('result-dialog')
+    confirmDialog: $('confirm-dialog'), confirmForm: $('confirm-form'), confirmTitle: $('confirm-title'), confirmMessage: $('confirm-message'), confirmAction: $('confirm-action'), commandDialog: $('command-dialog'), commandMessage: $('command-message'), commandHint: $('command-hint'), commandDoc: $('command-doc'), loginStatus: $('login-status'), authLink: $('auth-link'), loginCancel: $('login-cancel'), loginTerminal: $('login-terminal'), loginCommand: $('login-command'), copyCommand: $('copy-command')
   };
 
   function readLocal(key) { try { return window.localStorage.getItem(key); } catch (_) { return null; } }
@@ -42,10 +45,11 @@
     if (!v || v.status === 'unverified') return 'OAuth 待核验 · 旧结果不作为依据';
     const label = ({ authenticated: '官方 OAuth 已核实', blocked: '非 OAuth 或配置冲突 · 已阻止', unauthenticated: '待完成官方 OAuth 授权', error: 'OAuth 未核实' })[v.status] || '状态未知';
     const fresh = v.fresh && Date.now() / 1000 - v.checked_at < v.ttl;
-    return `${label}${v.auth_method ? ` · ${v.auth_method}` : ''}${fresh ? '' : ' · 已过期'}`;
+    const error = ({ timeout: '检查超时', isolation_permission_denied: '系统拒绝启动隔离', auth_probe_failed: '官方检查失败', auth_status_unknown: '状态输出无法识别', profile_missing: '请先连接账号' })[v.error?.code];
+    return `${label}${v.auth_method ? ` · ${v.auth_method}` : ''}${error ? ` · ${error}${v.error?.phase ? ` (${v.error.phase})` : ''}` : ''}${fresh ? '' : ' · 已过期'}`;
   }
   function verificationPending(account) { return state.verifySubmitting.has(account.name) || state.jobs.some((job) => job.kind === 'verify' && job.account === account.name && isActive(job)); }
-  function jobTitle(job) { return `${({ quota: '配额刷新', verify: '登录态检查', agents: '本机 CLI 检测', run: '运行任务' })[job.kind] || '任务'}${job.agent ? ` · ${titleForAgent(job.agent)}` : ''}`; }
+  function jobTitle(job) { return `${({ quota: '配额刷新', verify: '登录态检查', agents: '本机 CLI 检测', run: '请求' })[job.kind] || '任务'}${job.agent ? ` · ${titleForAgent(job.agent)}` : ''}`; }
   function installationText(agent) { const i = agent.installation; return !i ? '尚未检测安装' : i.installed ? `已安装 · ${i.version || '版本未知'}` : `未通过安装检测 · ${i.error || '请检查官方 CLI'}`; }
   function formatDate(value) { if (!value) return '—'; const date = new Date(Number(value) * 1000 || value); return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }); }
   function formatDuration(value) { if (value == null || value === '') return '—'; const seconds = Number(value); return Number.isFinite(seconds) ? `${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)} 秒` : String(value); }
@@ -53,8 +57,13 @@
   const statusLabel = (status) => ({ queued: '排队中', running: '运行中', success: '已完成', error: '失败', cancelled: '已取消' }[status] || '未知');
   function quotaJob(account, group = state.quotaGroup) { return state.jobs.find((job) => job.kind === 'quota' && isActive(job) && job.agent === account.agent && job.group === group && (!job.account || job.account === account.name)); }
   function quotaPending(account) { return quotaJob(account) || state.quotaSubmitting.has(`${account.agent}:${account.name}:${state.quotaGroup}`) || state.quotaSubmitting.has(`${account.agent}:all:${state.quotaGroup}`); }
-  function connection(ok) { $('connection-state').classList.toggle('offline', !ok); text($('connection-label'), ok ? '本机已连接' : '连接中断 · 正在重连'); }
-  function rememberJob(job) { const { result, ...summary } = job; state.jobsVersion += 1; state.jobs = [summary, ...state.jobs.filter((item) => item.id !== job.id)]; renderJobs(); renderOverview(); renderQuota(); renderAccounts(); updatePolling(); }
+  function connection(ok = state.jobsConnected) {
+    state.jobsConnected = ok;
+    const ready = ok && Object.values(state.loaded).every(Boolean);
+    $('connection-state').classList.toggle('offline', !ready);
+    text($('connection-label'), ready ? '本机已连接' : ok ? '连接恢复中 · 正在补齐页面数据' : '连接中断 · 正在重连');
+  }
+  function rememberJob(job) { const { result, ...summary } = job; state.jobsVersion += 1; state.jobs = [summary, ...state.jobs.filter((item) => item.id !== job.id)]; renderJobs(); renderQuota(); renderAccounts(); updatePolling(); }
 
   function toast(message, type = 'info') {
     const item = document.createElement('div'); item.className = `toast ${type}`; text(item, message); els.toastRegion.replaceChildren(item); text($('live-status'), message);
@@ -72,7 +81,11 @@
     try {
       const response = await fetch(path, requestOptions); let data;
       try { data = await response.json(); } catch (_) { data = { error: { code: 'invalid_response', message: '服务返回了无法读取的响应' } }; }
-      if (!response.ok) return data && data.error ? data : { error: { code: `http_${response.status}`, message: data.message || '请求未成功' } };
+      if (!data || typeof data !== 'object' || Array.isArray(data)) data = { error: { code: 'invalid_response', message: '服务返回了无法读取的响应' } };
+      if (!response.ok) {
+        const failure = data.error ? data : { error: { code: `http_${response.status}`, message: data.message || '请求未成功' } };
+        return { ...failure, deliveryUnknown: response.status >= 500 || data.error?.code === 'invalid_response' };
+      }
       return data;
     } catch (error) { return { error: { code: 'network_error', message: error.name === 'AbortError' ? '请求超时；请检查任务列表，勿重复提交可能已被接受的操作。' : '无法连接本机服务，请检查服务是否仍在运行。' } }; }
     finally { window.clearTimeout(timer); }
@@ -93,15 +106,17 @@
   }
 
   function setRoute(route) {
-    const allowed = ['overview', 'run', 'accounts', 'login', 'agents', 'quota', 'history', 'system'];
+    const aliases = { overview: 'run', login: 'accounts', agents: 'system' };
+    const allowed = ['run', 'accounts', 'quota', 'history', 'system'];
     const previousRoute = state.route;
-    state.route = allowed.includes(route) ? route : 'overview';
+    state.route = aliases[route] || (allowed.includes(route) ? route : 'run');
     if (previousRoute !== state.route) window.scrollTo(0, 0);
     document.querySelectorAll('.view-section').forEach((section) => { section.hidden = section.dataset.view !== state.route; });
     document.querySelectorAll('[data-route]').forEach((link) => { const active = link.dataset.route === state.route; link.classList.toggle('active', active); if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current'); });
-    text(els.pageTitle, ({ overview: '概览', run: '任务运行', accounts: '账号管理', login: '官方登录', agents: 'Agent 能力', quota: '配额管理', history: '运行记录', system: '系统设置' })[state.route]);
+    text(els.pageTitle, ({ run: '工作台', accounts: '账号', quota: '额度', history: '历史', system: '系统' })[state.route]);
     if (state.route === 'history') loadHistory();
     if (state.route === 'system') loadSystem();
+    if (state.route === 'quota') refreshAccounts(false, true);
     if (window.innerWidth <= 720) closeSidebar();
   }
   function handleRoute() { const raw = window.location.hash.replace(/^#\/?/, ''); setRoute(raw || 'overview'); }
@@ -128,23 +143,25 @@
   function quotaRows(account) {
     const group = (account.quotas || []).find((entry) => entry.group === state.quotaGroup);
     const windows = group && Array.isArray(group.windows) ? group.windows : [];
-    return ['5h', 'weekly'].map((name) => ({ ...(windows.find((entry) => entry.name === name) || { name, remaining: null, resets_at: null }), error: group ? group.error : 'not_measured', available: Boolean(group && group.available), observed_at: group && group.observed_at, ttl: group && group.ttl, source: group && group.source }));
+    return (windows.length ? windows : [{ name: 'unknown', remaining: null }]).map((entry) => ({ ...entry, error: group ? group.error : 'not_measured', available: Boolean(group && group.available), fresh: Boolean(group && group.fresh), observed_at: group && group.observed_at, ttl: group && group.ttl, source: group && group.source }));
   }
   function quotaState(entry, account) {
-    if (account.inflight > 0 || entry.error === 'account_busy') return { className: 'busy', text: Number.isFinite(Number(entry.remaining)) && entry.remaining != null ? `忙碌 · 上次 ${Math.round(Number(entry.remaining) * 100)}%` : '忙碌' };
-    if (entry.error === 'auth_required') return { className: 'error', text: '需要登录' };
-    if (entry.error && !['not_measured', 'quota_incomplete'].includes(entry.error)) return { className: 'error', text: '查询失败' };
+    if (entry.error === 'account_busy') return { className: 'busy', text: Number.isFinite(Number(entry.remaining)) && entry.remaining != null ? `忙碌 · 上次 ${Math.round(Number(entry.remaining) * 100)}%` : '忙碌' };
+    if (entry.error === 'quota_group_unavailable') return { className: 'unknown', text: '官方未提供此组额度' };
+    if (['auth_required', 'profile_missing'].includes(entry.error)) return { className: 'error', text: '需要登录' };
+    const checkError = ({ timeout: '查询超时', quota_access_denied: '官方拒绝额度访问', quota_rate_limited: '官方额度查询限流', unsafe_credentials: '凭据路径或权限不安全' })[entry.error];
+    if (entry.error && !['not_measured', 'quota_incomplete'].includes(entry.error)) return { className: 'error', text: `${checkError || '查询失败'}${entry.remaining != null ? ` · 上次 ${Math.round(Number(entry.remaining) * 100)}%` : ''}` };
     if (entry.remaining === null || entry.remaining === undefined || !Number.isFinite(Number(entry.remaining))) return { className: 'unknown', text: '未知' };
     const percent = Math.max(0, Math.min(100, Math.round(Number(entry.remaining) * 100)));
-    if ((entry.observed_at && Number(entry.observed_at) + Number(entry.ttl || 0) <= Date.now() / 1000) || (entry.resets_at && Number(entry.resets_at) <= Date.now() / 1000)) return { className: 'expired', text: `${percent}% · 已过期` };
+    if (!entry.fresh || (entry.resets_at && Number(entry.resets_at) <= Date.now() / 1000)) return { className: 'expired', text: `${percent}% · 已过期` };
     if (!entry.available && entry.error !== 'quota_incomplete') return { className: 'unknown', text: '未知' };
-    return { className: '', text: `${percent}%` };
+    return { className: '', text: percent === 0 ? '0% · 已耗尽' : `${percent}%` };
   }
   function quotaUpdated(account) { if (!agentByName(account.agent)?.quota_supported) return '不以猜测的额度参与自动选路'; const group = (account.quotas || []).find((entry) => entry.group === state.quotaGroup); return group && group.observed_at ? `${group.source || '来源未知'} · ${formatDate(group.observed_at)}${group.error === 'quota_incomplete' ? ' · 窗口不完整，不参与自动选路' : ''}` : '尚未探测；不会把未知配额当满额'; }
   function buildQuotaList(account) {
     const list = document.createElement('div'); list.className = 'quota-list';
     if (!agentByName(account.agent)?.quota_supported) { const note = document.createElement('p'); note.className = 'quota-unavailable'; text(note, '暂无官方配额查询 · 请显式选择账号执行任务'); list.append(note); return list; }
-    quotaRows(account).forEach((entry) => { const row = document.createElement('div'); row.className = 'quota-row'; const copy = document.createElement('div'); copy.className = 'quota-copy'; const name = document.createElement('span'); name.className = 'quota-name'; text(name, entry.name === '5h' ? '五小时窗口' : '每周窗口'); const status = document.createElement('span'); status.className = 'quota-status'; const result = quotaState(entry, account); if (result.className) status.classList.add(result.className); status.title = result.text; copy.append(name, status); const value = document.createElement('span'); value.className = `quota-value${result.className ? ' muted' : ''}`; text(value, result.text); row.append(copy, value); if (!result.className) { const meter = document.createElement('meter'); meter.className = 'quota-meter'; meter.min = 0; meter.max = 100; meter.value = Math.max(0, Math.min(100, Number(entry.remaining) * 100)); meter.setAttribute('aria-label', `${entry.name === '5h' ? '五小时' : '每周'}剩余额度`); meter.title = result.text; row.append(meter); } if (entry.resets_at) { const reset = document.createElement('small'); reset.className = 'quota-reset'; text(reset, `重置：${formatDate(entry.resets_at)}`); row.append(reset); } list.append(row); });
+    quotaRows(account).forEach((entry) => { const row = document.createElement('div'); row.className = 'quota-row'; const copy = document.createElement('div'); copy.className = 'quota-copy'; const name = document.createElement('span'); name.className = 'quota-name'; text(name, ({ '5h': '五小时窗口', weekly: '每周窗口', unknown: '额度' })[entry.name] || entry.name); const status = document.createElement('span'); status.className = 'quota-status'; const result = quotaState(entry, account); if (result.className) status.classList.add(result.className); status.title = result.text; copy.append(name, status); const value = document.createElement('span'); value.className = `quota-value${result.className ? ' muted' : ''}`; text(value, result.text); row.append(copy, value); if (!result.className) { const meter = document.createElement('meter'); meter.className = 'quota-meter'; meter.min = 0; meter.max = 100; meter.value = Math.max(0, Math.min(100, Number(entry.remaining) * 100)); meter.setAttribute('aria-label', `${entry.name === '5h' ? '五小时' : '每周'}剩余额度`); meter.title = result.text; row.append(meter); } if (entry.resets_at) { const reset = document.createElement('small'); reset.className = 'quota-reset'; text(reset, `重置：${formatDate(entry.resets_at)}`); row.append(reset); } list.append(row); });
     return list;
   }
 
@@ -183,55 +200,59 @@
     state.selectorSignature = signature;
     const currentAgent = els.runAgent.value || (state.accounts.find((account) => account.enabled) || {}).agent || (agentByName('antigravity') || state.agents[0] || {}).name; const currentAccount = els.runAccount.value;
     els.runAgent.replaceChildren(); state.agents.forEach((agent) => { const option = document.createElement('option'); option.value = agent.name; text(option, titleForAgent(agent.name)); option.disabled = agent.profile_isolation === 'unavailable'; els.runAgent.append(option); }); if ([...els.runAgent.options].some((option) => option.value === currentAgent)) els.runAgent.value = currentAgent;
-    const agent = els.runAgent.value; els.runAccount.replaceChildren(); const auto = document.createElement('option'); auto.value = 'auto'; text(auto, 'auto · 由后端选择'); els.runAccount.append(auto); state.accounts.filter((account) => account.agent === agent).forEach((account) => { const option = document.createElement('option'); option.value = account.name; text(option, `${account.label || account.name}${account.enabled ? '' : ' · 已停用'}`); option.disabled = !account.enabled || account.oauth_supported === false; els.runAccount.append(option); }); if ([...els.runAccount.options].some((option) => option.value === currentAccount && !option.disabled)) els.runAccount.value = currentAccount; else if (currentAccount === 'auto') els.runAccount.value = 'auto';
+    const agent = els.runAgent.value; els.runAccount.replaceChildren(); const auto = document.createElement('option'); auto.value = 'auto'; text(auto, '自动选择账号'); els.runAccount.append(auto); state.accounts.filter((account) => account.agent === agent).forEach((account) => { const option = document.createElement('option'); option.value = account.name; text(option, `${account.label || account.name}${account.enabled ? '' : ' · 已停用'}`); option.disabled = !account.enabled || account.oauth_supported === false; els.runAccount.append(option); }); if ([...els.runAccount.options].some((option) => option.value === currentAccount && !option.disabled)) els.runAccount.value = currentAccount; else if (currentAccount === 'auto') els.runAccount.value = 'auto';
   }
   function renderJobs() {
-    const active = state.jobs.filter((job) => job.status === 'running').length;
-    const queued = state.jobs.filter((job) => job.status === 'queued').length;
+    const visibleJobs = state.jobs.filter((job) => job.kind === 'run');
+    const active = visibleJobs.filter((job) => job.status === 'running').length;
+    const queued = visibleJobs.filter((job) => job.status === 'queued').length;
     text(els.navJobCount, active + queued); els.navJobCount.hidden = active + queued === 0;
-    text($('job-capacity'), `${active} 项运行 · ${queued} 项等待${state.jobLimits ? ` / 最多 ${state.jobLimits.running} 项并行` : ' / 容量待同步'}`);
-    $('job-capacity').title = state.jobLimits ? `最多 ${state.jobLimits.queued} 项等待，满队列会明确拒绝新请求` : '正在读取服务容量';
-    text($('job-total'), state.jobs.length);
-    const signature = JSON.stringify([state.jobs, state.jobFilter, state.selectedJob]);
-    if (signature !== state.jobsRender) {
-      state.jobsRender = signature;
-      const focused = document.activeElement;
-      const focusId = focused.closest('.job-card')?.dataset.jobId;
-      const focusClass = focused.classList.contains('cancel-job') ? '.cancel-job' : '.view-job';
-      els.jobList.replaceChildren();
-      const jobs = state.jobs.filter((job) => state.jobFilter === 'all' || (state.jobFilter === 'active' ? isActive(job) : job.status === state.jobFilter));
-      if (!jobs.length) {
-        const empty = document.createElement('div'); empty.className = 'task-empty';
-        const title = document.createElement('h3'); text(title, state.jobs.length ? '没有匹配的任务' : '准备好开始了吗？');
-        const note = document.createElement('p'); text(note, state.jobs.length ? '切换筛选条件查看其他任务。' : '在左侧提交任务。你可以同时运行多个任务，或在执行期间刷新其他账号的额度。');
-        empty.append(title, note); els.jobList.append(empty);
-      }
-      jobs.forEach((job) => {
-        const node = document.importNode($('job-template').content, true);
-        const card = node.querySelector('.job-card'); card.dataset.jobId = job.id; card.classList.add(job.status); card.classList.toggle('selected', state.selectedJob === job.id);
-        text(node.querySelector('.job-kind'), job.kind === 'quota' ? '↻' : '↗');
-        const title = document.createElement('button'); title.type = 'button'; title.className = 'job-select';
-        text(title, jobTitle(job));
-        title.addEventListener('click', () => viewJob(job, false)); node.querySelector('.job-title').append(title);
-        const detail = node.querySelector('.job-detail');
-        text(detail, `${accountByName(job.account)?.label || job.account || '自动选路'}${job.model ? ` · ${job.model}` : ''} · `);
-        const clock = document.createElement('span'); clock.dataset.jobClock = job.id; detail.append(clock);
-        const result = node.querySelector('.job-result'); result.classList.add(job.status); text(result, statusLabel(job.status));
-        if (job.progress && job.progress.total) {
-          const note = document.createElement('p'); note.className = 'job-progress-note';
-          text(note, `${job.progress.completed}/${job.progress.total} 已处理 · ${job.progress.failed} 项未成功`); card.append(note);
-          const progress = document.createElement('progress'); progress.max = job.progress.total; progress.value = job.progress.completed; progress.className = 'job-progress'; progress.setAttribute('aria-label', '额度刷新进度'); card.append(progress);
-        }
-        if (job.error) { const note = document.createElement('p'); note.className = 'job-error'; text(note, job.error.message); card.append(note); }
-        const view = node.querySelector('.view-job'); text(view, isActive(job) ? '查看详情' : '查看结果'); view.addEventListener('click', () => viewJob(job));
-        const cancel = node.querySelector('.cancel-job'); cancel.hidden = !isActive(job); cancel.addEventListener('click', () => cancelJob(job));
-        els.jobList.append(node);
-      });
-      if (focusId) els.jobList.querySelector(`[data-job-id="${CSS.escape(focusId)}"] ${focusClass}`)?.focus({ preventScroll: true });
+    text($('job-total'), visibleJobs.length);
+    const signature = JSON.stringify([visibleJobs, state.jobFilter]);
+    if (signature === state.jobsRender) return;
+    state.jobsRender = signature;
+    els.jobList.replaceChildren();
+    const jobs = visibleJobs.filter((job) => state.jobFilter === 'all' || (state.jobFilter === 'active' ? isActive(job) : job.status === state.jobFilter));
+    if (!jobs.length) {
+      const empty = document.createElement('div'); empty.className = 'task-empty';
+      const title = document.createElement('h3'); text(title, visibleJobs.length ? '没有匹配的记录' : '准备好开始了吗？');
+      const note = document.createElement('p'); text(note, visibleJobs.length ? '切换筛选条件查看其他记录。' : '输入指令后发送，回复会直接显示在结果区。');
+      empty.append(title, note); els.jobList.append(empty);
     }
-    document.querySelectorAll('[data-job-clock]').forEach((clock) => {
-      const job = state.jobs.find((item) => item.id === clock.dataset.jobClock);
-      if (job) text(clock, `${job.status === 'queued' ? '等待 ' : ''}${formatDuration((job.finished_at || Date.now() / 1000) - (job.started_at || job.created_at))}`);
+    jobs.forEach((job) => {
+      const node = document.importNode($('job-template').content, true);
+      const card = node.querySelector('.job-card'); card.dataset.jobId = job.id; card.classList.add(job.status);
+      text(node.querySelector('.job-kind'), job.kind === 'quota' ? '◔' : '↗');
+      text(node.querySelector('.job-title'), jobTitle(job));
+      const detail = node.querySelector('.job-detail'); text(detail, `${accountByName(job.account)?.label || job.account || '自动选路'}${job.model ? ` · ${job.model}` : ''}`);
+      const result = node.querySelector('.job-result'); result.classList.add(job.status); text(result, job.permissions?.length ? '等待授权' : statusLabel(job.status));
+      const cancel = node.querySelector('.cancel-job'); cancel.hidden = !isActive(job); cancel.addEventListener('click', () => cancelJob(job));
+      const open = document.createElement('button'); open.className = 'secondary-button open-reply'; open.type = 'button'; text(open, '打开回复'); open.addEventListener('click', () => { viewJob(job); els.runResultPanel.scrollIntoView({ block: 'nearest' }); }); card.append(open);
+      if (job.progress?.total) {
+        const note = document.createElement('p'); note.className = 'job-progress-note'; text(note, `${job.progress.completed}/${job.progress.total} 已处理 · ${job.progress.failed} 项未成功`); card.append(note);
+        const items = document.createElement('div'); items.className = 'quota-batch-items';
+        (job.progress.items || []).forEach((item) => { const chip = document.createElement('span'); chip.className = `quota-item-chip ${item.status}`; text(chip, `${item.account} · ${{queued:'排队中',running:'查询中',success:'完成',error:'失败',skipped:'跳过'}[item.status] || item.status}`); items.append(chip); }); card.append(items);
+      }
+      if (job.error) { const note = document.createElement('p'); note.className = 'job-error'; text(note, job.error.message); card.append(note); }
+      (job.permissions || []).forEach((permission) => {
+        const section = document.createElement('section'); section.className = 'job-permission';
+        const title = document.createElement('strong'); text(title, '等待你的单次授权');
+        const detail = document.createElement('pre'); text(detail, permission.detail);
+        section.append(title, detail);
+        permission.options.forEach((option) => {
+          const button = document.createElement('button'); button.type = 'button'; button.className = 'secondary-button';
+          text(button, option.kind === 'allow_once' ? '仅允许这一次' : '拒绝');
+          button.addEventListener('click', async () => {
+            section.querySelectorAll('button').forEach((item) => { item.disabled = true; });
+            const response = await request(`/api/jobs/${encodeURIComponent(job.id)}/permissions/${encodeURIComponent(permission.id)}`, { method: 'POST', body: { option_id: option.id } });
+            if (!handleError(response)) { await refreshJobs(); }
+            else section.querySelectorAll('button').forEach((item) => { item.disabled = false; });
+          });
+          section.append(button);
+        });
+        card.append(section);
+      });
+      els.jobList.append(node);
     });
   }
 
@@ -260,45 +281,100 @@
       const button = document.createElement('button'); button.className = 'quota-refresh refresh-action'; button.type = 'button';
       text(button, quotaPending(account) ? '刷新中…' : '刷新'); button.disabled = Boolean(quotaPending(account)); button.addEventListener('click', () => refreshQuota(account));
       head.append(copy, button); const updated = document.createElement('p'); updated.className = 'quota-updated field-help'; text(updated, quotaUpdated(account));
-      panel.append(head, buildQuotaList(account), updated); els.quotaGrid.append(panel);
+      panel.append(head, buildQuotaList(account), updated);
+      const progress = state.jobs.find((job) => job.kind === 'quota' && job.group === state.quotaGroup && job.agent === account.agent && job.progress?.items?.some((item) => item.account === account.name))?.progress.items.find((item) => item.account === account.name);
+      if (progress) { panel.dataset.refreshStatus = progress.status; const line = document.createElement('p'); line.className = 'quota-item-status field-help'; text(line, ({queued:'等待查询', running:'正在查询', success:'已更新', error:'查询失败，可点击刷新重试', skipped:'账号忙碌，暂未更新'})[progress.status]); panel.append(line); if (quotaPending(account) && ['success', 'error', 'skipped'].includes(progress.status)) text(button, ({success:'已更新', error:'查询失败', skipped:'暂未更新'})[progress.status]); }
+      els.quotaGrid.append(panel);
     });
-    const jobs = state.jobs.filter((job) => job.kind === 'quota' && job.group === state.quotaGroup).slice(0, 4);
+    const jobs = state.jobs.filter((job) => job.kind === 'quota' && job.group === state.quotaGroup && isActive(job)).slice(0, 4);
     els.quotaBusyNote.hidden = !jobs.length; els.quotaBusyNote.replaceChildren();
     jobs.forEach((job) => {
       const row = document.createElement('div'); row.className = 'quota-activity-row';
       const label = document.createElement('span'); const p = job.progress;
       text(label, `${job.account ? accountByName(job.account)?.label || job.account : titleForAgent(job.agent) + ' · 批量'}：${statusLabel(job.status)}${p?.total ? ` · ${p.completed}/${p.total} 已处理，${p.failed} 项未成功` : ''}`);
-      const action = document.createElement('button'); action.type = 'button'; action.className = 'text-button'; text(action, isActive(job) ? '取消刷新' : '逐项结果');
-      action.addEventListener('click', () => isActive(job) ? cancelJob(job) : viewJob(job)); row.append(label, action); els.quotaBusyNote.append(row);
+      const action = document.createElement('button'); action.type = 'button'; action.className = 'text-button'; text(action, '停止刷新');
+      action.addEventListener('click', () => cancelJob(job)); row.append(label, action); els.quotaBusyNote.append(row);
     });
     els.refreshQuotaAll.disabled = [...state.quotaSubmitting].some((key) => key.endsWith(`:all:${state.quotaGroup}`)) || jobs.some((job) => !job.account && isActive(job));
     text(els.refreshQuotaAll, els.refreshQuotaAll.disabled ? '批量刷新中…' : '并行刷新全部');
   }
 
-  function renderAll() { renderAgentsNav(); renderOverview(); renderAccounts(); renderRunSelectors(); renderJobs(); renderLogin(); renderCapabilities(); renderQuota(); }
+  function renderAll() { renderAgentsNav(); renderAccounts(); renderRunSelectors(); renderJobs(); renderCapabilities(); renderQuota(); }
 
-  async function loadInitial() {
-    const [agents, accounts, jobs] = await Promise.all([request('/api/agents'), request('/api/accounts'), request('/api/jobs')]);
-    if (!handleError(agents)) state.agents = Array.isArray(agents.agents) ? agents.agents : [];
-    if (!handleError(accounts)) state.accounts = Array.isArray(accounts.accounts) ? accounts.accounts : [];
-    if (!handleError(jobs)) { state.jobs = Array.isArray(jobs.jobs) ? jobs.jobs : []; state.jobLimits = jobs.limits || null; }
-    connection(!agents.error && !accounts.error && !jobs.error); renderAll(); updatePolling();
+  function applyContextDefaults() {
+    if (!state.editedFields.has('cwd') && !els.runCwd.value && state.context?.cwd) els.runCwd.value = state.context.cwd;
+    if (!els.runCwd.value) $('run-advanced').open = true;
+    text(els.runCwdSummary, els.runCwd.value || '请选择工作目录');
+    if (!state.editedFields.has('model') && !els.runModel.value && state.context?.default_models?.[els.runAgent.value]) els.runModel.value = state.context.default_models[els.runAgent.value];
   }
-  async function refreshAccounts(showToast = false) {
+  function loadContext() {
+    if (state.contextFlight) return state.contextFlight;
+    state.contextFlight = (async () => {
+      const result = await request('/api/context');
+      if (result.error) return false;
+      state.context = result; state.loaded.context = true;
+      applyContextDefaults(); connection(); return true;
+    })().finally(() => { state.contextFlight = null; });
+    return state.contextFlight;
+  }
+  async function loadSettings() {
+    const result = await request('/api/settings');
+    if (!result.settings) return;
+    // 静态文件可先于常驻后端更新；旧API未声明该设置时不显示或提交新字段。
+    const transport = $('setting-quota_transport');
+    if (transport) {
+      transport.disabled = !Object.hasOwn(result.settings, 'quota_transport');
+      transport.closest('.field').hidden = transport.disabled;
+    }
+    Object.entries(result.settings).forEach(([key, value]) => { const input = $(`setting-${key}`); if (input && document.activeElement !== input) input.value = value; });
+  }
+  async function saveSettings(event) {
+    event.preventDefault();
+    const button = event.currentTarget.querySelector('button'); button.disabled = true;
+    const body = Object.fromEntries([...event.currentTarget.querySelectorAll('input:not(:disabled), select:not(:disabled)')].map((input) => [input.id.replace('setting-', ''), input.type === 'number' ? Number(input.value) : input.value]));
+    try {
+      const result = await request('/api/settings', { method: 'PATCH', body });
+      if (!handleError(result)) { text($('settings-status'), '设置已保存并生效；在途请求不会中断。'); await refreshJobs(); }
+    } finally { button.disabled = false; }
+  }
+  async function batchCheck(kind, all = false) {
+    const accounts = state.accounts.filter((account) => (all || state.selected.has(account.name)) && account.enabled && account.supported !== false && account.oauth_supported !== false && (kind !== 'quota' || agentByName(account.agent)?.quota_supported));
+    if (!accounts.length) { toast('没有符合条件的账号。'); return; }
+    const results = await Promise.allSettled(accounts.map(async (account) => {
+      const result = await request(kind === 'verify' ? `/api/accounts/${encodeURIComponent(account.name)}/verify` : '/api/quota/refresh', { method: 'POST', body: kind === 'verify' ? {} : { agent: account.agent, account: account.name, group: state.quotaGroup } });
+      if (result.job) rememberJob(result.job);
+      return { account, error: result.error ? apiError(result).message : null };
+    }));
+    const panel = $('batch-results'); panel.hidden = false; panel.replaceChildren();
+    results.forEach((result, index) => { const row = document.createElement('p'); const value = result.status === 'fulfilled' ? result.value : { account: accounts[index], error: '提交状态未确认，请检查任务列表，不要重复发送。' }; text(row, `${value.account.label || value.account.name}：${value.error || '已提交，结果会逐项更新'}`); panel.append(row); });
+    await refreshAccounts();
+  }
+  async function loadInitial() {
+    try {
+      await Promise.all([refreshAgents(false), refreshAccounts(false, true), loadContext(), refreshJobs()]);
+      renderAll(); applyContextDefaults(); connection();
+      if (els.accountDialog.open) fillAgentOptions(els.accountAgent.value);
+    } finally { state.initializing = false; updatePolling(); }
+    loadSettings();
+  }
+  async function refreshAccounts(showToast = false, quiet = false) {
     const version = ++state.accountsVersion;
     const result = await request('/api/accounts');
-    if (version !== state.accountsVersion || handleError(result)) return false;
-    state.accounts = Array.isArray(result.accounts) ? result.accounts : [];
+    if (version !== state.accountsVersion) return false;
+    if (result.error) { if (!quiet) handleError(result); return false; }
+    if (!Array.isArray(result.accounts)) return false;
+    if (state.loaded.accounts && JSON.stringify(state.accounts) === JSON.stringify(result.accounts)) {
+      connection(); if (showToast) toast('账号列表已刷新', 'success'); return true;
+    }
+    state.accounts = result.accounts; state.loaded.accounts = true;
     state.selected.forEach((name) => { if (!accountByName(name)) state.selected.delete(name); });
-    renderAll(); if (showToast) toast('账号列表已刷新', 'success'); return true;
+    renderAll(); applyContextDefaults(); connection(); if (showToast) toast('账号列表已刷新', 'success'); return true;
   }
   async function refreshAll() {
-    const version = ++state.agentsVersion;
     els.refreshAll.disabled = true;
     try {
-      const [agents, ok] = await Promise.all([request('/api/agents'), refreshAccounts(false), refreshJobs()]);
-      if (version === state.agentsVersion && !handleError(agents)) state.agents = agents.agents || [];
-      renderAll(); if (ok && !agents.error) toast('Agent 与账号信息已刷新', 'success');
+      const [agentsOk, accountsOk] = await Promise.all([refreshAgents(), refreshAccounts(false), refreshJobs()]);
+      renderAll(); if (agentsOk && accountsOk) toast('Agent 与账号信息已刷新', 'success');
     } finally { els.refreshAll.disabled = false; }
   }
   function refreshJobs() {
@@ -307,31 +383,49 @@
     const version = state.jobsVersion;
     state.jobsFlight = (async () => {
       const result = await request('/api/jobs');
-      if (result.error) { state.pollFailures += 1; connection(false); return; }
+      if (result.error || !Array.isArray(result.jobs)) { state.pollFailures += 1; connection(false); return; }
+      const reconnected = state.pollFailures > 0;
       state.pollFailures = 0; connection(true);
+      if (!state.initializing) {
+        if (reconnected) { Object.keys(state.loaded).forEach((key) => { state.loaded[key] = false; }); connection(); }
+        await Promise.all([
+          state.loaded.agents ? null : refreshAgents(false),
+          state.loaded.accounts ? null : refreshAccounts(false, true),
+          state.loaded.context ? null : loadContext()
+        ]);
+        connection();
+      }
       if (version !== state.jobsVersion) return;
       const previous = new Map(state.jobs.map((job) => [job.id, job]));
       state.jobs = result.jobs || []; state.jobCounts = result.counts || {}; state.jobLimits = result.limits || null;
       const retained = new Set(state.jobs.map((job) => job.id));
       for (const id of state.drafts.keys()) if (!retained.has(id)) state.drafts.delete(id);
       const changed = state.jobs.filter((job) => previous.has(job.id) && isActive(previous.get(job.id)) && !isActive(job));
-      renderJobs(); renderOverview(); renderQuota();
+      const quotaCompleted = state.jobs.some((job) => job.kind === 'quota' && (job.progress?.completed || 0) > (previous.get(job.id)?.progress?.completed || 0));
+      renderJobs(); renderQuota();
       const quotaTargetsChanged = JSON.stringify(state.jobs.filter((job) => job.kind === 'quota' && isActive(job)).map((job) => job.id)) !== JSON.stringify([...previous.values()].filter((job) => job.kind === 'quota' && isActive(job)).map((job) => job.id));
       if (quotaTargetsChanged) renderAccounts();
+      if (changed.length || quotaCompleted) await refreshAccounts();
       if (changed.length) {
-        text($('live-status'), `${changed.length} 个任务状态已更新。`);
-        await refreshAccounts();
+        text($('live-status'), '运行状态已更新。');
         if (changed.some((job) => ['agents', 'run', 'verify'].includes(job.kind))) await refreshAgents();
         if (state.route === 'history') await loadHistory();
-        if (changed.some((job) => job.id === state.selectedJob)) await viewJob(changed.find((job) => job.id === state.selectedJob), false);
       }
+      await syncSelectedJob();
+      if (!changed.length && !quotaCompleted && state.loaded.accounts) await refreshAccounts(false, true);
     })().finally(() => { state.jobsFlight = null; updatePolling(); });
     return state.jobsFlight;
   }
 
   function loginActive() { return state.loginSession && ['starting', 'auth_url_available', 'verifying'].includes(state.loginSession.status); }
   function closeBlankLoginPopup() { if (state.loginPopup && !state.loginOpenedUrl) { try { state.loginPopup.close(); } catch (_) {} } state.loginPopup = null; }
+  function setLoginStep(step) {
+    if (!els.loginSteps) return;
+    const order = ['prepare', 'authorize', 'verify', 'done']; const current = order.indexOf(step);
+    els.loginSteps.querySelectorAll('[data-step]').forEach((item) => { const index = order.indexOf(item.dataset.step); item.classList.toggle('active', index === current); item.classList.toggle('done', index < current); item.classList.toggle('error', step === 'error'); });
+  }
   function showLoginGuide(result) {
+    setLoginStep('prepare');
     text(els.commandMessage, result.message || '请在官方界面完成登录／配置，这不表示认证已成功。');
     text(els.commandHint, result.login_hint || ''); els.commandHint.hidden = !result.login_hint;
     const doc = typeof result.login_url === 'string' && result.login_url.startsWith('https://') ? result.login_url : '';
@@ -343,9 +437,13 @@
   function showLoginSession(session) {
     const wasActive = loginActive();
     state.loginSession = session;
-    if (!wasActive && loginActive()) renderLogin();
-    text(els.loginStatus, session.message || `官方认证：${session.status}。身份仍未核实。`);
+    if (!wasActive && loginActive()) setLoginStep('authorize');
+    const verified = session.status === 'completed' && session.auth_verified === true;
+    if (verified) setLoginStep('done'); else if (session.status === 'verifying') setLoginStep('verify'); else if (session.status === 'failed' || session.status === 'cancelled' || session.status === 'timed_out') setLoginStep('error');
+    const messages = { starting: '正在准备官方授权页面…', auth_url_available: '请在新窗口选择账号并授权，完成后会自动检查连接。', verifying: '授权已收到，正在检查账号连接…', cancelled: '连接已取消，可以重新连接。', timed_out: '授权等待超时，请重新连接。' };
+    text(els.loginStatus, verified ? '已连接。授权信息已由官方客户端保存，可以开始使用。' : session.status === 'completed' ? `连接检查未通过：${session.verification?.error?.message || '请重新授权后重试。'}` : messages[session.status] || session.message || '连接失败，请重试。');
     els.loginCancel.hidden = !loginActive(); els.loginCancel.disabled = false;
+    els.loginRetry.hidden = loginActive() || verified;
     els.loginTerminal.hidden = false;
     let url = '';
     try {
@@ -361,7 +459,20 @@
       }
       if (!state.loginOpenedUrl) text(els.loginStatus, '授权页已就绪，请点击“打开官方授权页面”；浏览器可能阻止了自动弹窗。身份仍未核实。');
     } else els.authLink.removeAttribute('href');
-    if (!loginActive()) { closeBlankLoginPopup(); refreshAccounts(false); }
+    const terminalKey = `${session.id}:${session.status}:${session.auth_verified}`;
+    if (!loginActive() && state.loginTerminalKey !== terminalKey) {
+      state.loginTerminalKey = terminalKey;
+      if (verified && state.loginPopup && !state.loginPopup.closed) state.loginPopup.close();
+      closeBlankLoginPopup();
+      refreshAccounts(false).then(async () => {
+        await refreshAgents();
+        if (verified) {
+          toast('账号已连接', 'success');
+          const account = accountByName(session.account);
+          if (account && agentByName(account.agent)?.quota_supported) submitQuota(account.agent, account.name, state.quotaGroup);
+        }
+      });
+    }
   }
   async function pollLogin(key) {
     const result = await request(`/api/logins/${encodeURIComponent(key)}`);
@@ -385,10 +496,11 @@
     if (loginActive()) { toast('请先完成或取消当前认证。'); if (!els.commandDialog.open) els.commandDialog.showModal(); return; }
     state.loginPending = true; state.loginAccount = account; state.loginSession = null; state.loginOpenedUrl = null;
     const agent = agentByName(account.agent);
-    if (mode === 'auto' && agent && ['browser', 'web_config'].includes(agent.login_mode)) {
+    if (mode === 'auto' && agent && ['browser', 'web_config'].includes(agent.login_mode) && (!state.loginPopup || state.loginPopup.closed)) {
       state.loginPopup = window.open('about:blank', '_blank');
       if (state.loginPopup) state.loginPopup.opener = null;
     }
+    setLoginStep('prepare');
     const result = await request(`/api/accounts/${encodeURIComponent(account.name)}/login`, { method: 'POST', body: { mode } });
     state.loginPending = false;
     if (handleError(result)) { closeBlankLoginPopup(); return; }
@@ -400,10 +512,26 @@
   }
   function openAddDialog(agentName) { fillAgentOptions(agentName); els.accountDialog.showModal(); }
   function fillAgentOptions(preferred) { els.accountAgent.replaceChildren(); state.agents.forEach((agent) => { const option = document.createElement('option'); option.value = agent.name; text(option, titleForAgent(agent.name)); els.accountAgent.append(option); }); const choice = preferred && agentByName(preferred) ? preferred : (agentByName('antigravity') || state.agents[0] || {}).name; if (choice) els.accountAgent.value = choice; updateModeHelp(); }
-  function updateModeHelp() { const agent = agentByName(els.accountAgent.value); const managed = Boolean(agent && agent.managed_supported); const option = els.accountMode.querySelector('option[value="managed"]'); option.disabled = !managed; if (!managed && els.accountMode.value === 'managed') els.accountMode.value = ''; text(els.modeHelp, managed ? 'managed 使用 Agent 支持的隔离能力。' : '该 Agent 未声明 managed；current 必须由你明确选择。'); }
-  async function createAccount(event) { if (event.submitter && event.submitter.value === 'cancel') return; event.preventDefault(); els.accountFormError.hidden = true; const payload = { agent: els.accountAgent.value, label: els.accountLabel.value.trim(), mode: els.accountMode.value }; if (els.accountName.value.trim()) payload.name = els.accountName.value.trim(); const result = await request('/api/accounts', { method: 'POST', body: payload }); if (handleError(result)) { text(els.accountFormError, apiError(result).message); els.accountFormError.hidden = false; return; } els.accountDialog.close(); els.accountForm.reset(); await refreshAccounts(); state.loginNextAccount = result.account || state.accounts.find((account) => account.agent === payload.agent); renderLogin(); window.location.hash = '#/login'; toast('账号已创建，下一步请明确点击官方登录。', 'success'); }
-  function openAccountDetail(account) { state.detailAccount = account; text(els.detailTitle, account.label || account.name); text(els.detailLabel, account.label || ''); els.detailLabel.value = account.label || ''; els.detailError.hidden = true; els.detailList.replaceChildren(); [['账号 ID', account.name], ['Agent', titleForAgent(account.agent)], ['模式', account.mode || '未知'], ['占用', account.inflight > 0 ? `${account.inflight} 个任务` : '空闲'], ['配额来源', quotaRows(account)[0]?.source || '未提供官方额度接口'], ['登录态', verificationText(account)], ['检查时间', formatDate(account.verification?.checked_at)]].forEach(([label, value]) => { const item = document.createElement('div'); const dt = document.createElement('dt'); text(dt, label); const dd = document.createElement('dd'); text(dd, value); item.append(dt, dd); els.detailList.append(item); }); els.detailLogin.disabled = account.supported === false || account.oauth_supported === false || !account.enabled; $('detail-verify').disabled = account.supported === false || account.oauth_supported === false || !account.enabled || Boolean(verificationPending(account)); if (!els.detailDialog.open) els.detailDialog.showModal(); }
-  async function saveAccountDetail(event) { if (event.submitter && event.submitter.value === 'cancel') return; event.preventDefault(); if (!state.detailAccount) return; const result = await request(`/api/accounts/${encodeURIComponent(state.detailAccount.name)}`, { method: 'PATCH', body: { label: els.detailLabel.value.trim() } }); if (handleError(result)) { text(els.detailError, apiError(result).message); els.detailError.hidden = false; return; } els.detailDialog.close(); await refreshAccounts(); toast('显示名称已更新', 'success'); }
+  function updateModeHelp() { const agent = agentByName(els.accountAgent.value); els.accountMode.value = 'managed'; $('create-account').disabled = !agent?.managed_supported; text(els.modeHelp, agent?.managed_supported ? '授权信息由官方客户端保存在此账号的独立目录中。' : '独立账号隔离尚不可用，请先在系统页检查运行环境。'); }
+  async function createAccount(event) {
+    if (event.submitter && event.submitter.value === 'cancel') return;
+    event.preventDefault(); if (state.creatingAccount) return; els.accountFormError.hidden = true;
+    state.creatingAccount = true; $('create-account').disabled = true;
+    try {
+    const payload = { agent: els.accountAgent.value, label: els.accountLabel.value.trim(), mode: els.accountMode.value };
+    if (els.accountName.value.trim()) payload.name = els.accountName.value.trim();
+    const agent = agentByName(payload.agent);
+    if (agent && ['browser', 'web_config'].includes(agent.login_mode) && (!state.loginPopup || state.loginPopup.closed)) { state.loginPopup = window.open('about:blank', '_blank'); if (state.loginPopup) state.loginPopup.opener = null; }
+    const result = await request('/api/accounts', { method: 'POST', body: payload });
+    if (handleError(result)) { closeBlankLoginPopup(); text(els.accountFormError, apiError(result).message); els.accountFormError.hidden = false; return; }
+    els.accountDialog.close(); els.accountForm.reset(); await refreshAccounts();
+    state.loginNextAccount = result.account || state.accounts.find((account) => account.agent === payload.agent);
+    window.location.hash = '#/accounts';
+    if (state.loginNextAccount) { await login(state.loginNextAccount); }
+    } finally { state.creatingAccount = false; updateModeHelp(); }
+  }
+  function openAccountDetail(account) { state.detailAccount = account; $('detail-parallel').value = account.max_parallel ?? 1; $('detail-parallel').disabled = account.agent !== 'antigravity'; text(els.detailTitle, account.label || account.name); text(els.detailLabel, account.label || ''); els.detailLabel.value = account.label || ''; els.detailError.hidden = true; els.detailList.replaceChildren(); [['账号 ID', account.name], ['Agent', titleForAgent(account.agent)], ['模式', account.mode || '未知'], ['占用', account.inflight > 0 ? `${account.inflight} 个任务` : '空闲'], ['配额来源', quotaRows(account)[0]?.source || '未提供官方额度接口'], ['登录态', verificationText(account)], ['检查时间', formatDate(account.verification?.checked_at)], ['下次检查', formatDate(account.checks?.next_check_at)], ['并发上限', account.max_parallel === 0 ? 'unlimited' : account.max_parallel]].forEach(([label, value]) => { const item = document.createElement('div'); const dt = document.createElement('dt'); text(dt, label); const dd = document.createElement('dd'); text(dd, value); item.append(dt, dd); els.detailList.append(item); }); els.detailLogin.disabled = account.supported === false || account.oauth_supported === false || !account.enabled; $('detail-verify').disabled = account.supported === false || account.oauth_supported === false || !account.enabled || Boolean(verificationPending(account)); if (!els.detailDialog.open) els.detailDialog.showModal(); }
+  async function saveAccountDetail(event) { if (event.submitter && event.submitter.value === 'cancel') return; event.preventDefault(); if (!state.detailAccount) return; const result = await request(`/api/accounts/${encodeURIComponent(state.detailAccount.name)}`, { method: 'PATCH', body: { label: els.detailLabel.value.trim(), max_parallel: Number($('detail-parallel').value) } }); if (handleError(result)) { text(els.detailError, apiError(result).message); els.detailError.hidden = false; return; } els.detailDialog.close(); await refreshAccounts(); toast('显示名称已更新', 'success'); }
   function showConfirm(title, message, action, label = '确认') { state.confirmAction = action; text(els.confirmTitle, title); text(els.confirmMessage, message); text(els.confirmAction, label); els.confirmDialog.showModal(); }
   function removeAccount(account) { showConfirm('移除账号', `确定移除“${account.label || account.name}”？此操作只移除 SeatMux 登记，不注销账号，也不会删除凭证。忙碌账号会被服务端拒绝。`, async () => { const result = await request(`/api/accounts/${encodeURIComponent(account.name)}`, { method: 'DELETE', body: { confirmed: true } }); if (!handleError(result)) { state.selected.delete(account.name); await refreshAccounts(); toast('账号已移除，凭证保留', 'success'); } }, '移除'); }
   function batchAccounts(enabled) {
@@ -425,11 +553,14 @@
     });
   }
 
-  async function refreshAgents() {
+  async function refreshAgents(showError = true) {
     const version = ++state.agentsVersion;
     const result = await request('/api/agents');
-    if (version !== state.agentsVersion || handleError(result)) return;
-    state.agents = result.agents || []; renderLogin(); renderCapabilities(); renderRunSelectors();
+    if (version !== state.agentsVersion) return false;
+    if (result.error) { if (showError) handleError(result); return false; }
+    if (!Array.isArray(result.agents)) return false;
+    state.agents = result.agents; state.loaded.agents = true;
+    renderAll(); applyContextDefaults(); connection(); return true;
   }
   async function checkAgents() {
     if (state.installationSubmitting) return;
@@ -448,7 +579,7 @@
     state.verifySubmitting.add(account.name); renderAccounts();
     try {
       const result = await request(`/api/accounts/${encodeURIComponent(account.name)}/verify`, { method: 'POST', body: {} });
-      if (!handleError(result)) { rememberJob(result.job); toast('已提交官方登录态检查；结果会同步到账户和任务列表。'); }
+      if (!handleError(result)) { rememberJob(result.job); toast('正在检查连接，结果会自动显示在账号卡片中。'); }
     } finally { state.verifySubmitting.delete(account.name); renderAccounts(); }
   }
 
@@ -466,7 +597,7 @@
   async function refreshQuota(account) {
     if (!agentByName(account.agent)?.quota_supported) { toast('该 Agent 不支持官方配额刷新', 'error'); return; }
     const existing = quotaJob(account);
-    if (existing) { viewJob(existing, false); window.location.hash = '#/run'; return; }
+    if (existing) { toast('正在更新，结果会在此处自动显示。'); return; }
     await submitQuota(account.agent, account.name, state.quotaGroup);
   }
   async function refreshQuotaAll() {
@@ -479,37 +610,86 @@
   async function runTask(event) {
     event.preventDefault();
     const button = els.runForm.querySelector('[type="submit"]'); if (button.disabled) return;
-    const payload = { agent: els.runAgent.value, account: els.runAccount.value || 'auto', model: els.runModel.value.trim() || undefined, prompt: els.runPrompt.value.trim(), cwd: els.runCwd.value.trim(), timeout: Number(els.runTimeout.value) };
+    const payload = { agent: els.runAgent.value, account: els.runAccount.value || 'auto', model: els.runModel.value.trim() || undefined, prompt: els.runPrompt.value, cwd: els.runCwd.value.trim(), timeout: Number(els.runTimeout.value) };
     button.disabled = true; button.setAttribute('aria-busy', 'true');
+    const selectionVersion = ++state.detailVersion;
+    state.selectedJob = null; state.retryPayload = payload; state.selectedResultKey = null; state.selectedDetail = null; state.detailLoading = null;
+    els.runResultBody.classList.remove('is-error'); els.runDiagnostics.hidden = true; els.runDiagnosticsList.replaceChildren(); els.runCopy.hidden = true; els.runStop.hidden = true; els.runRetry.hidden = true; els.runResultStatus.hidden = true;
+    text(els.runResultTitle, '正在发送'); text(els.runResultMeta, '正在提交请求，请勿重复发送。'); text(els.runResultBody, '正在准备请求…');
     try {
       const result = await request('/api/runs', { method: 'POST', body: payload });
-      if (handleError(result)) return;
-      state.drafts.set(result.job.id, payload); rememberJob(result.job);
-      toast('任务已提交，可继续提交其他账号的任务。', 'success');
+      const validJob = result.job && typeof result.job.id === 'string' && result.job.kind === 'run' && ['queued', 'running', 'success', 'error', 'cancelled'].includes(result.job.status);
+      if (validJob && !result.error) { state.drafts.set(result.job.id, payload); rememberJob(result.job); }
+      if (selectionVersion !== state.detailVersion) return;
+      if (result.error || !validJob) {
+        const unknown = result.deliveryUnknown || ['network_error', 'invalid_response'].includes(result.error?.code) || !result.error;
+        const message = result.error?.message || '服务未返回可确认的任务记录。';
+        text(els.runResultTitle, unknown ? '发送状态未确认' : '发送失败');
+        text(els.runResultMeta, unknown ? '输入已保留。请先检查本次会话记录或刷新状态；再次发送可能重复执行。' : '输入已保留，请修改后重新发送。');
+        els.runResultBody.classList.add('is-error'); text(els.runResultBody, message); els.runRetry.hidden = false;
+        text($('live-status'), unknown ? '发送状态未确认，请先核对任务记录，避免重复执行。' : '发送失败，输入已保留。');
+        return;
+      }
+      await viewJob(result.job);
     } finally { button.disabled = false; button.removeAttribute('aria-busy'); }
   }
-  async function viewJob(job, modal = true) {
-    const version = state.detailVersion = (state.detailVersion || 0) + 1;
-    state.selectedJob = job.id; renderJobs();
-    const panel = $('job-detail'); panel.hidden = false;
-    text($('selected-job-title'), jobTitle(job));
-    text($('selected-job-status'), statusLabel(job.status)); $('selected-job-status').className = `status-chip ${job.status}`;
-    text($('selected-job-meta'), `${job.account || '自动选路'} · ${formatDate(job.created_at)} · ${job.id}`);
-    text($('selected-job-output'), '正在加载详情…'); $('copy-result').disabled = true;
-    $('reuse-input').disabled = !state.drafts.has(job.id);
-    const result = await request(`/api/jobs/${encodeURIComponent(job.id)}`);
+  const jobResultKey = (job) => JSON.stringify([job.id, job.status, (job.permissions || []).map((item) => item.id)]);
+  async function syncSelectedJob() {
+    if (!state.selectedJob || state.detailLoading?.id === state.selectedJob) return;
+    const job = state.jobs.find((item) => item.id === state.selectedJob);
+    if (job) {
+      if (state.selectedResultKey !== jobResultKey(job)) await viewJob(job);
+      return;
+    }
+    if (state.selectedDetail && !isActive(state.selectedDetail)) return;
+    ++state.detailVersion; state.selectedJob = null; state.selectedResultKey = null;
+    text(els.runResultTitle, '任务记录不再可用');
+    text(els.runResultMeta, '服务可能已重启或记录已被淘汰；可在历史中检查摘要，不会自动重新执行。');
+    text(els.runResultBody, '该任务的在线记录不再可用，无法继续获取回复或确认执行状态。输入仍保留在页面中。');
+    els.runStop.hidden = true; els.runCopy.hidden = true; els.runRetry.hidden = true; els.runResultStatus.hidden = true; els.runDiagnostics.hidden = true;
+    text($('live-status'), '选中的任务记录不再可用。');
+  }
+  async function viewJob(job) {
+    if (!job || job.kind !== 'run') return;
+    const version = ++state.detailVersion;
+    const loading = { id: job.id, version };
+    if (state.selectedJob !== job.id) { state.selectedDetail = null; state.selectedResultKey = null; }
+    state.detailLoading = loading; state.selectedJob = job.id;
+    els.runStop.hidden = !isActive(job); els.runCopy.hidden = true; els.runDiagnostics.hidden = true;
+    els.runResultStatus.hidden = false; els.runResultStatus.className = `status-chip ${job.status}`; text(els.runResultStatus, statusLabel(job.status));
+    let fetched;
+    try { fetched = job.result ? { job } : await request(`/api/jobs/${encodeURIComponent(job.id)}`); }
+    finally { if (state.detailLoading === loading) state.detailLoading = null; }
     if (state.selectedJob !== job.id || version !== state.detailVersion) return;
-    if (handleError(result)) { text($('selected-job-output'), apiError(result).message); return; }
-    const data = result.job;
-    const output = data.kind === 'run' && data.result ? `${data.result.response || ''}\n\n${JSON.stringify({ ...data.result, response: undefined }, null, 2)}` : JSON.stringify(data, null, 2);
-    text($('selected-job-output'), output); text($('job-output'), output); $('copy-result').disabled = false;
-    if (modal && !els.resultDialog.open) els.resultDialog.showModal();
+    if (fetched.error || !fetched.job || fetched.job.id !== job.id) {
+      state.selectedResultKey = null;
+      text(els.runResultTitle, '回复暂时不可用'); text(els.runResultBody, `${fetched.error?.message || '任务详情尚不可读。'} 页面会自动重新读取，不会重新执行任务。`);
+      els.runResultBody.classList.add('is-error'); return;
+    }
+    const data = fetched.job;
+    state.selectedResultKey = jobResultKey(data); state.selectedDetail = data;
+    const result = data.result || {};
+    const failed = ['error', 'timeout'].includes(data.status) || ['error', 'timeout'].includes(result.status);
+    const cancelled = data.status === 'cancelled';
+    const waitingPermission = Boolean(data.permissions?.length);
+    text(els.runResultTitle, waitingPermission ? '等待工具授权' : cancelled ? '已停止' : failed ? '执行失败' : data.status === 'success' ? '执行完成' : '正在执行');
+    text(els.runResultMeta, `${accountByName(data.account)?.label || data.account || '自动选路'} · ${formatDate(data.created_at)}${data.model ? ` · ${data.model}` : ''}`);
+    els.runResultStatus.hidden = false; els.runResultStatus.className = `status-chip ${data.status}`; text(els.runResultStatus, waitingPermission ? '等待授权' : statusLabel(data.status));
+    text(els.runResultBody, waitingPermission ? '工具正在等待你的单次授权，请在下方任务卡片查看完整请求并选择允许或拒绝。' : cancelled ? '本次执行已停止，输入已保留，可以修改后重新发送。' : failed ? (data.error?.message || result.error?.message || '请求失败，请查看诊断详情。') : String(result.response || (isActive(data) ? '正在等待回复…' : '本次请求已完成，未返回正文。')));
+    els.runResultBody.classList.toggle('is-error', failed);
+    els.runCopy.hidden = !result.response || failed;
+    els.runRetry.hidden = isActive(data) || !state.drafts.has(job.id);
+    els.runStop.hidden = !isActive(data);
+    els.runDiagnostics.hidden = !failed;
+    text($('live-status'), `选中的请求${statusLabel(data.status)}。`);
+    els.runDiagnosticsList.replaceChildren();
+    [['任务 ID', data.id], ['状态', statusLabel(data.status)], ['退出码', result.native_exit_code ?? data.error?.code ?? '—'], ['时间', formatDate(data.finished_at || data.created_at)]].forEach(([label, value]) => { const item = document.createElement('div'); const dt = document.createElement('dt'); text(dt, label); const dd = document.createElement('dd'); text(dd, value); item.append(dt, dd); els.runDiagnosticsList.append(item); });
   }
   async function cancelJob(job) {
     const button = els.jobList.querySelector(`[data-job-id="${CSS.escape(job.id)}"] .cancel-job`);
     if (button) { button.disabled = true; text(button, '取消中…'); }
     const result = await request(`/api/jobs/${encodeURIComponent(job.id)}/cancel`, { method: 'POST', body: {} });
-    if (!handleError(result)) { rememberJob(result.job); await refreshAccounts(); if (state.route === 'history') await loadHistory(); }
+    if (!handleError(result)) { rememberJob(result.job); if (state.selectedJob === job.id) await viewJob(result.job); await refreshAccounts(); if (state.route === 'history') await loadHistory(); }
     else if (button) { button.disabled = false; text(button, '取消'); }
   }
   function updatePolling() {
@@ -535,44 +715,43 @@
     if (wasOpen) state.sidebarFocus?.focus({ preventScroll: true });
   }
   function bind() {
-    $('sidebar-open').setAttribute('aria-controls', 'sidebar'); $('sidebar-open').setAttribute('aria-expanded', 'false');
-    els.sidebar.inert = window.innerWidth <= 720;
+    $('settings-form').addEventListener('submit', saveSettings);
+    $('batch-verify').addEventListener('click', () => batchCheck('verify'));
+    $('batch-quota').addEventListener('click', () => batchCheck('quota'));
+    $('verify-all').addEventListener('click', () => batchCheck('verify', true));
+    // Keep the primary account action available even if a browser omits an optional control.
+    $('open-add')?.addEventListener('click', () => openAddDialog());
+    els.accountsAddInline?.addEventListener('click', () => openAddDialog());
+    els.runForm?.addEventListener('submit', runTask);
+    $('sidebar-open').setAttribute('aria-controls', 'sidebar'); els.sidebar.inert = window.innerWidth <= 720;
     window.addEventListener('resize', () => { if (window.innerWidth > 720) closeSidebar(); else els.sidebar.inert = !els.sidebar.classList.contains('mobile-open'); });
     document.addEventListener('keydown', (event) => {
-      if (!els.sidebar.classList.contains('mobile-open')) return;
-      if (event.key === 'Escape') { event.preventDefault(); closeSidebar(); }
-      if (event.key === 'Tab') {
-        const focusable = [...els.sidebar.querySelectorAll('a, button')].filter((node) => node.offsetParent !== null);
-        const first = focusable[0], last = focusable.at(-1);
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-      }
+      if (event.key === 'Escape' && els.sidebar.classList.contains('mobile-open')) { event.preventDefault(); closeSidebar(); }
+      if (event.key === 'Tab' && els.sidebar.classList.contains('mobile-open')) { const focusable = [...els.sidebar.querySelectorAll('a, button')].filter((node) => node.offsetParent !== null); const first = focusable[0], last = focusable.at(-1); if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); } }
+      if (!event.isComposing && !event.repeat && (event.ctrlKey || event.metaKey) && event.key === 'Enter' && document.activeElement === els.runPrompt) { event.preventDefault(); els.runForm.requestSubmit(); }
     });
     document.querySelectorAll('dialog').forEach((dialog) => { const title = dialog.querySelector('h2'); if (title) { if (!title.id) title.id = `${dialog.id}-title`; dialog.setAttribute('aria-labelledby', title.id); } });
-    const icons = { overview: 'M3 10 12 3l9 7v10H3Z M9 20v-7h6v7', run: 'm8 5 11 7-11 7Z', accounts: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M17 4a4 4 0 0 1 0 8 M22 21v-2a4 4 0 0 0-3-4', login: 'M14 3h7v7 M21 3 11 13 M10 3H3v18h18v-7', agents: 'M5 5h14v14H5Z M9 9h6v6H9Z M9 1v4 M15 1v4 M9 19v4 M15 19v4 M1 9h4 M19 9h4 M1 15h4 M19 15h4', quota: 'M3 3v18h18 M7 16v-4 M12 16V8 M17 16V5', history: 'M3 12a9 9 0 1 0 3-7 M3 3v5h5 M12 7v5l3 2', system: 'M4 6h16 M4 12h16 M4 18h16 M8 3v6 M16 9v6 M10 15v6' };
-    document.querySelectorAll('[data-route] .nav-icon').forEach((node) => { const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); const path = document.createElementNS(svg.namespaceURI, 'path'); path.setAttribute('d', icons[node.parentElement.dataset.route]); svg.append(path); node.replaceChildren(svg); });
     document.querySelectorAll('[data-check-agents]').forEach((button) => button.addEventListener('click', checkAgents));
     $('detail-verify').addEventListener('click', () => { if (state.detailAccount) verifyAccount(state.detailAccount); });
     $('job-filter').addEventListener('change', (event) => { state.jobFilter = event.target.value; renderJobs(); });
-    $('copy-result').addEventListener('click', async () => { try { await navigator.clipboard.writeText($('selected-job-output').textContent); toast('结果已复制', 'success'); } catch (_) { toast('复制失败，请选中结果手动复制。', 'error'); } });
-    $('reuse-input').addEventListener('click', () => {
-      const payload = state.drafts.get(state.selectedJob); if (!payload) return;
-      if (payload.account !== 'auto' && !accountByName(payload.account)?.enabled) { toast('原账号已移除或停用，请手动选择新账号。', 'error'); return; }
-      els.runAgent.value = payload.agent; state.selectorSignature = ''; renderRunSelectors(); els.runAccount.value = payload.account;
-      els.runModel.value = payload.model || ''; els.runCwd.value = payload.cwd; els.runTimeout.value = payload.timeout; els.runPrompt.value = payload.prompt;
-      els.runPrompt.focus(); toast('输入已填回表单，尚未提交。');
-    });
-    document.addEventListener('visibilitychange', () => { if (document.hidden) { window.clearTimeout(state.pollTimer); state.pollTimer = null; } else refreshJobs(); });
+    els.runCopy.addEventListener('click', async () => { try { await navigator.clipboard.writeText(els.runResultBody.textContent); toast('结果已复制', 'success'); } catch (_) { toast('复制失败，请手动复制。', 'error'); } });
+    els.runStop.addEventListener('click', () => { const job = state.jobs.find((item) => item.id === state.selectedJob); if (job) cancelJob(job); });
+    els.runRetry.addEventListener('click', () => { const payload = state.drafts.get(state.selectedJob) || state.retryPayload; if (!payload) return; els.runAgent.value = payload.agent; state.selectorSignature = ''; renderRunSelectors(); els.runAccount.value = payload.account; els.runModel.value = payload.model || ''; els.runCwd.value = payload.cwd; els.runTimeout.value = payload.timeout; els.runPrompt.value = payload.prompt; els.runCwd.dispatchEvent(new Event('input')); els.runModel.dispatchEvent(new Event('input')); els.runPrompt.dispatchEvent(new Event('input')); els.runPrompt.focus(); });
+    els.runPrompt.addEventListener('input', () => { els.runPrompt.style.height = 'auto'; els.runPrompt.style.height = `${Math.min(360, Math.max(112, els.runPrompt.scrollHeight))}px`; });
+    els.runModel.addEventListener('input', () => state.editedFields.add('model'));
+    els.runCwd.addEventListener('input', () => { state.editedFields.add('cwd'); text(els.runCwdSummary, els.runCwd.value.trim() || '请选择工作目录'); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) { window.clearTimeout(state.pollTimer); state.pollTimer = null; } else { refreshJobs(); if (state.route === 'quota') refreshAccounts(false, true); } });
     window.addEventListener('hashchange', handleRoute); $('sidebar-open').addEventListener('click', openSidebar); $('sidebar-close').addEventListener('click', closeSidebar); els.sidebarScrim.addEventListener('click', closeSidebar); $('sidebar-toggle').addEventListener('click', () => els.shell.classList.toggle('sidebar-collapsed'));
-    els.refreshAll.addEventListener('click', refreshAll); $('accounts-refresh').addEventListener('click', () => refreshAccounts(true)); $('refresh-quota-all').addEventListener('click', refreshQuotaAll); $('history-refresh').addEventListener('click', loadHistory); $('open-add').addEventListener('click', () => openAddDialog()); document.querySelector('[data-empty-add]').addEventListener('click', () => openAddDialog());
-    els.accountSearch.addEventListener('input', () => { state.accountPage = 1; state.selected.clear(); renderAccounts(); }); [els.accountAgentFilter, els.accountEnabledFilter, els.accountBusyFilter].forEach((control) => control.addEventListener('change', () => { state.accountPage = 1; state.selected.clear(); renderAccounts(); })); els.accountPageSize.addEventListener('change', (event) => { state.accountPageSize = Number(event.target.value); state.accountPage = 1; state.selected.clear(); renderAccounts(); }); els.accountPrev.addEventListener('click', () => { state.accountPage -= 1; state.selected.clear(); renderAccounts(); }); els.accountNext.addEventListener('click', () => { state.accountPage += 1; state.selected.clear(); renderAccounts(); }); $('accounts-card-view').addEventListener('click', () => { state.accountView = 'cards'; writeLocal('seatmux-account-view', 'cards'); $('accounts-card-view').classList.add('active'); $('accounts-list-view').classList.remove('active'); renderAccounts(); }); $('accounts-list-view').addEventListener('click', () => { state.accountView = 'list'; writeLocal('seatmux-account-view', 'list'); $('accounts-list-view').classList.add('active'); $('accounts-card-view').classList.remove('active'); renderAccounts(); }); $('clear-account-selection').addEventListener('click', () => { state.selected.clear(); renderAccounts(); }); $('select-visible-accounts').addEventListener('click', () => { const filtered = filteredAccounts(); const start = (state.accountPage - 1) * state.accountPageSize; filtered.slice(start, start + state.accountPageSize).forEach((account) => state.selected.add(account.name)); renderAccounts(); }); $('batch-enable').addEventListener('click', () => batchAccounts(true)); $('batch-disable').addEventListener('click', () => batchAccounts(false)); $('batch-remove').addEventListener('click', () => batchAccounts(null));
-    $('quota-search').addEventListener('input', renderQuota);
-    els.runAgent.addEventListener('change', renderRunSelectors); els.runForm.addEventListener('submit', runTask); els.quotaGroup.addEventListener('change', (event) => { state.quotaGroup = event.target.value; renderAccounts(); renderQuota(); }); els.accountAgent.addEventListener('change', updateModeHelp); els.accountMode.addEventListener('change', updateModeHelp); els.accountForm.addEventListener('submit', createAccount); els.detailForm.addEventListener('submit', saveAccountDetail); els.detailLogin.addEventListener('click', () => { if (state.detailAccount) login(state.detailAccount); }); els.loginNextAction.addEventListener('click', () => { if (loginActive()) { if (!els.commandDialog.open) els.commandDialog.showModal(); } else if (state.loginNextAccount) login(state.loginNextAccount); });
-    els.loginCancel.addEventListener('click', cancelLogin);
+    els.refreshAll.addEventListener('click', refreshAll); $('accounts-refresh').addEventListener('click', () => refreshAccounts(true)); $('refresh-quota-all').addEventListener('click', refreshQuotaAll); $('history-refresh').addEventListener('click', loadHistory); document.querySelector('[data-empty-add]').addEventListener('click', () => openAddDialog());
+    els.accountSearch.addEventListener('input', () => { state.accountPage = 1; state.selected.clear(); renderAccounts(); }); [els.accountAgentFilter, els.accountEnabledFilter, els.accountBusyFilter].forEach((control) => control.addEventListener('change', () => { state.accountPage = 1; state.selected.clear(); renderAccounts(); })); els.accountPageSize.addEventListener('change', (event) => { state.accountPageSize = Number(event.target.value); state.accountPage = 1; state.selected.clear(); renderAccounts(); }); els.accountPrev.addEventListener('click', () => { state.accountPage -= 1; state.selected.clear(); renderAccounts(); }); els.accountNext.addEventListener('click', () => { state.accountPage += 1; state.selected.clear(); renderAccounts(); }); $('accounts-card-view').addEventListener('click', () => { state.accountView = 'cards'; writeLocal('seatmux-account-view', 'cards'); renderAccounts(); }); $('accounts-list-view').addEventListener('click', () => { state.accountView = 'list'; writeLocal('seatmux-account-view', 'list'); renderAccounts(); }); $('clear-account-selection').addEventListener('click', () => { state.selected.clear(); renderAccounts(); }); $('select-visible-accounts').addEventListener('click', () => { const filtered = filteredAccounts(); const start = (state.accountPage - 1) * state.accountPageSize; filtered.slice(start, start + state.accountPageSize).forEach((account) => state.selected.add(account.name)); renderAccounts(); }); $('batch-enable').addEventListener('click', () => batchAccounts(true)); $('batch-disable').addEventListener('click', () => batchAccounts(false)); $('batch-remove').addEventListener('click', () => batchAccounts(null));
+    $('quota-search').addEventListener('input', renderQuota); els.runAgent.addEventListener('change', () => { state.editedFields.delete('model'); renderRunSelectors(); els.runModel.value = state.context?.default_models?.[els.runAgent.value] || ''; }); els.quotaGroup.addEventListener('change', (event) => { state.quotaGroup = event.target.value; renderAccounts(); renderQuota(); if (state.route === 'quota') refreshAccounts(false, true); }); els.accountAgent.addEventListener('change', updateModeHelp); els.accountMode.addEventListener('change', updateModeHelp); els.accountForm.addEventListener('submit', createAccount); els.detailForm.addEventListener('submit', saveAccountDetail); els.detailLogin.addEventListener('click', () => { if (state.detailAccount) login(state.detailAccount); });
+    els.loginCancel.addEventListener('click', cancelLogin); els.loginRetry.addEventListener('click', () => { if (state.loginAccount) login(state.loginAccount); });
     els.loginTerminal.addEventListener('click', async () => { const account = state.loginAccount; if (account && (!loginActive() || await cancelLogin())) login(account, 'terminal'); });
     els.confirmForm.addEventListener('submit', async (event) => { if (event.submitter && event.submitter.value === 'default' && state.confirmAction) { event.preventDefault(); const action = state.confirmAction; state.confirmAction = null; els.confirmDialog.close(); await action(); } }); els.copyCommand.addEventListener('click', async () => { try { await navigator.clipboard.writeText(els.loginCommand.textContent); toast('命令已复制', 'success'); } catch (_) { toast('复制失败，请手动复制命令', 'error'); } });
     els.historyAgent.addEventListener('change', () => { state.historyPage = 1; loadHistory(); }); els.historyAccount.addEventListener('change', () => { state.historyPage = 1; loadHistory(); }); els.historyStatus.addEventListener('change', () => { state.historyPage = 1; loadHistory(); }); els.historyPrev.addEventListener('click', () => { state.historyPage -= 1; loadHistory(); }); els.historyNext.addEventListener('click', () => { state.historyPage += 1; loadHistory(); }); els.themeToggle.addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark')); els.themeSelect.addEventListener('change', (event) => setTheme(event.target.value)); $('view-density').addEventListener('change', (event) => { document.body.classList.toggle('compact-density', event.target.value === 'compact'); writeLocal('seatmux-density', event.target.value); });
   }
 
-  initPreferences(); bind(); handleRoute(); renderAll(); loadInitial();
+  initPreferences();
+  bind();
+  handleRoute(); renderAll(); loadInitial();
 })();

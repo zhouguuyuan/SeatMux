@@ -492,6 +492,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "agent-client-protocol" },
+    { name = "httpx" },
 ]
 
 [package.optional-dependencies]
@@ -502,7 +503,6 @@ web = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "httpx" },
     { name = "playwright" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -513,13 +513,13 @@ dev = [
 requires-dist = [
     { name = "agent-client-protocol", specifier = "==1.1.0" },
     { name = "fastapi", marker = "extra == 'web'", specifier = ">=0.119,<1" },
+    { name = "httpx", specifier = ">=0.28,<1" },
     { name = "uvicorn", marker = "extra == 'web'", specifier = ">=0.35,<1" },
 ]
 provides-extras = ["web"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "httpx", specifier = ">=0.28,<1" },
     { name = "playwright", specifier = ">=1.55,<2" },
     { name = "pytest", specifier = ">=8,<10" },
     { name = "pytest-asyncio", specifier = ">=0.25,<2" },

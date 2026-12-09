@@ -16,7 +16,7 @@ sync_project() {
     printf '%s\n' '首次安装需要 uv 和 Python 3.11+。请先按 https://docs.astral.sh/uv/getting-started/installation/ 安装 uv。' >&2
     exit 69
   fi
-  uv sync --project "$ROOT" --frozen --extra web --no-dev --inexact --no-python-downloads
+  uv sync --project "$ROOT" --frozen --extra web --no-dev --inexact --no-python-downloads >&2
 }
 
 case "${1-}" in

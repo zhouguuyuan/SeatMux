@@ -113,7 +113,13 @@ def test_quota_refresh_then_auto_run_uses_official_fixture(tmp_path, fake_agent)
         fake_agent,
     )
     from pathlib import Path
-    (Path(home) / 'profiles' / 'default').mkdir(parents=True, mode=0o700)
+    profile = Path(home) / 'profiles' / 'default'
+    profile.mkdir(parents=True, mode=0o700)
+    data = profile / '.gemini/antigravity-cli'
+    data.mkdir(parents=True)
+    (data / 'antigravity-oauth-token').write_text('synthetic-only')
+    process, settings = cli(home, "settings", "--quota-transport", "cli")
+    assert process.returncode == 0 and settings["settings"]["quota_transport"] == "cli"
     process, snapshots = cli(home, "quota", "refresh", "--agent", "agy", "--group", "gemini")
     assert process.returncode == 0 and snapshots[0]["available"]
     process, result = cli(home, "run", "--agent", "agy", "--model", "gemini-test", "--prompt", "ok")

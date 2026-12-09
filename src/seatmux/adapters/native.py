@@ -1,19 +1,16 @@
-"""原生CLI适配：认证、网络请求和token刷新均由官方程序执行。"""
+"""原生CLI适配；仅可选额度直查读取凭据，登录/生成/token写回仍由官方执行。"""
 
 from __future__ import annotations
 
 import json
 import re
 import time
-from datetime import datetime
-from typing import Any
 
 from seatmux.adapters.registry import validate_account
 from seatmux.models import (
     Account,
     AgentSpec,
     QuotaSnapshot,
-    QuotaWindow,
     RunRequest,
     RunResult,
     SeatMuxError,
@@ -109,6 +106,8 @@ def parse_native_output(agent: str, output: str, account: str, model: str | None
         )
     if envelope.get("is_error") or envelope.get("error"):
         return _failure(result, "native_error", "官方CLI报告任务错误；没有自动重放")
+    if agent == "claude" and envelope.get("subtype", "success") != "success":
+        return _failure(result, "native_error", "官方CLI未返回成功终态；没有自动重放")
     status = envelope.get("status")
     if status in ("WAITING", "RUNNING"):
         return _failure(
@@ -130,8 +129,11 @@ def parse_native_output(agent: str, output: str, account: str, model: str | None
 
 
 async def execute_native(
-    spec: AgentSpec, account: Account, request: RunRequest, *, state_home=None, protected_paths=()
+    spec: AgentSpec, account: Account, request: RunRequest, *, state_home=None, protected_paths=(),
+    deadline=None,
 ) -> RunResult:
+    started = time.monotonic()
+    deadline = started + request.timeout if deadline is None else deadline
     validate_account(spec, account, state_home=state_home, protected_paths=protected_paths)
     argv, stdin = native_command(spec, account, request)
     env, cwd = build_environment(spec, account), request.cwd
@@ -146,7 +148,6 @@ async def execute_native(
             workspace=request.cwd,
             protected_paths=protected_paths,
         )
-    started = time.monotonic()
     process = await run_process(
         argv,
         cwd=cwd,
@@ -154,6 +155,7 @@ async def execute_native(
         input_text=stdin,
         timeout=request.timeout,
         umask=0o077 if isolated else -1,
+        deadline=deadline,
     )
     result = RunResult(agent=spec.name, account=account.name, model=request.model)
     result.native_exit_code = process.returncode
@@ -185,46 +187,16 @@ async def execute_native(
     return parsed
 
 
-def _reset_time(value: Any) -> float | None:
-    if value is None:
-        return None
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
-    if isinstance(value, str):
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-    raise ValueError("未知reset_time结构")
-
-
 def parse_quota(payload: str, account: str, group: str, ttl: float = 120) -> QuotaSnapshot:
     """仅接受可验证的官方usage命令封装，不接受模型生成的余额文本。"""
+    from seatmux.adapters.agy_quota import parse_groups
+
     try:
         data = json.loads(payload)
         command = data["command"]
         if data.get("status") != "SUCCESS" or command.get("name") != "usage":
             raise ValueError("不是官方usage结果")
-        groups = command["data"]["groups"]
-        if isinstance(groups, list):
-            # agy 1.5.20实测：显示分组中包含带稳定id的buckets。
-            buckets = []
-            for entry in groups:
-                buckets.extend(entry["buckets"] if "buckets" in entry else [entry])
-            groups = {bucket["id"]: bucket for bucket in buckets}
-        windows = []
-        for suffix in ("5h", "weekly"):
-            key = f"{group}-{suffix}"
-            if key not in groups:
-                continue
-            item = groups[key]
-            remaining = 0.0 if item.get("disabled") else item["remaining_fraction"]
-            if isinstance(remaining, bool) or not isinstance(remaining, (int, float)):
-                raise ValueError("额度必须是数值fraction")
-            windows.append(QuotaWindow(suffix, remaining, _reset_time(item.get("reset_time"))))
-        if not windows:
-            raise ValueError("没有所选分组的官方额度窗口")
-        return QuotaSnapshot(
-            account, group, tuple(windows), ttl=ttl,
-            error="quota_incomplete" if len(windows) < 2 else None,
-        )
+        return parse_groups(command["data"]["groups"], account, group, ttl)
     except (ValueError, KeyError, TypeError, AttributeError):
         return QuotaSnapshot(account, group, ttl=ttl, error="quota_unavailable")
 
@@ -238,12 +210,27 @@ async def query_quota(
     *,
     state_home=None,
     protected_paths=(),
+    on_snapshot=None,
 ):
     validate_account(spec, account, state_home=state_home, protected_paths=protected_paths)
     if not spec.quota_supported:
         return QuotaSnapshot(account.name, group, error="quota_query_unsupported")
-    argv = official_command(spec, account, ("--output-format", "json", "-p", "/usage"))
     env = build_environment(spec, account)
+    if spec.name == "antigravity":
+        from seatmux.adapters.agy_quota import query
+        from seatmux.runtime import validate_oauth_config
+        from seatmux.settings import read_settings
+
+        validate_oauth_config(spec, account)
+        if read_settings(state_home)["quota_transport"] == "auto":
+            results = await query(account, env=env, timeout=timeout)
+            if results is not None:
+                if on_snapshot is not None:
+                    for result in results.values():
+                        on_snapshot(result)
+                return results.get(group) or QuotaSnapshot(account.name, group,
+                                                           error="quota_group_unavailable")
+    argv = official_command(spec, account, ("--output-format", "json", "-p", "/usage"))
     isolated = spec.name == "antigravity" and account.mode == "managed"
     if isolated:
         from seatmux.adapters.agy_isolation import prepare_agy_launch
@@ -253,7 +240,10 @@ async def query_quota(
             argv,
             state_home=state_home,
             protected_paths=protected_paths,
+            private_runtime=True,
         )
+        # 查询不承担二进制升级；私有tmpfs不会保留updater的15分钟防抖标记。
+        env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
     process = await run_process(
         argv,
         cwd=cwd,
@@ -267,7 +257,18 @@ async def query_quota(
             if re.search(
                 r"authentication required|not logged in|unauthenticated", process.stderr, re.I
             )
-            else "quota_probe_failed"
+            else process.status if process.status != "completed" else "quota_probe_failed"
         )
-        return QuotaSnapshot(account.name, group, error=code)
-    return parse_quota(process.stdout, account.name, group)
+        if isolated:
+            from seatmux.adapters.agy_isolation import launch_error
+            code = launch_error(process.stderr) or code
+        result = QuotaSnapshot(account.name, group, error=code)
+        if on_snapshot is not None:
+            for item in ("gemini", "3p"):
+                on_snapshot(QuotaSnapshot(account.name, item, error=code))
+        return result
+    results = {item: parse_quota(process.stdout, account.name, item) for item in ("gemini", "3p")}
+    if on_snapshot is not None:
+        for result in results.values():
+            on_snapshot(result)
+    return results.get(group) or parse_quota(process.stdout, account.name, group)

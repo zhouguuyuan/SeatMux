@@ -1,5 +1,6 @@
 import asyncio
 import sys
+import time
 
 import pytest
 
@@ -69,12 +70,18 @@ def test_browser_bridge_rejects_untrusted_urls():
 
 @pytest.mark.asyncio
 async def test_terminal_agent_is_not_started_by_browser_sessions(tmp_path):
+    from seatmux.browser_bridge import validate_browser_login
+    from seatmux.models import AgentSpec
+
+    with pytest.raises(SeatMuxError, match="终端"):
+        validate_browser_login(AgentSpec("terminal-only", ("term",), "native", login_mode="terminal"))
     home = tmp_path / "state"
     account = Account("agy-current", "antigravity", mode="current")
     add_account(home, account)
     sessions = LoginSessions(home)
-    with pytest.raises(SeatMuxError, match="终端"):
+    with pytest.raises(SeatMuxError) as exc:
         sessions.start(account)
+    assert exc.value.code == "oauth_profile_required"
     assert sessions.sessions == {}
 
 
@@ -123,7 +130,6 @@ async def test_login_lifecycle_cleans_process_bridge_and_lease(tmp_path, action)
             store.close()
     finally:
         await sessions.close()
-
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", ["stdout", "stderr", "browser"])
@@ -203,7 +209,6 @@ async def test_parent_exit_does_not_wait_for_descendant_pipe(tmp_path):
     finally:
         await sessions.close()
 
-
 @pytest.mark.asyncio
 async def test_spawn_error_is_terminal_and_releases_lease(tmp_path):
     binary = tmp_path / "invalid-cli"
@@ -246,3 +251,143 @@ def test_bridge_malformed_and_partial_records(tmp_path):
             stream.write(record[20:])
         assert bridge.poll() == url
     assert not bridge.root.exists()
+
+
+def _make_fake_agy_acp(tmp_path, *, hang_on_auth: bool = False):
+    binary = tmp_path / "fake-agy-acp"
+    binary.write_text(
+        "#!/usr/bin/python3\n"
+        "import json, os, subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        "methods = []\n"
+        "for line in sys.stdin:\n"
+        "    line = line.strip()\n"
+        "    if not line:\n"
+        "        continue\n"
+        "    req = json.loads(line)\n"
+        "    method = req.get('method')\n"
+        "    methods.append(method)\n"
+        "    (Path.home() / 'methods.json').write_text(json.dumps(methods))\n"
+        "    if method == 'initialize':\n"
+        "        (Path.home() / 'init.json').write_text(json.dumps(req.get('params', {})))\n"
+        "        resp = {'jsonrpc': '2.0', 'id': req['id'], 'result': {\n"
+        "            'protocolVersion': req['params']['protocolVersion'],\n"
+        "            'authMethods': [{'id': 'oauth-personal', 'name': 'Google OAuth'}],\n"
+        "        }}\n"
+        "        sys.stdout.write(json.dumps(resp) + '\\n')\n"
+        "        sys.stdout.flush()\n"
+        "    elif method == 'authenticate':\n"
+        "        subprocess.run([os.environ['BROWSER'], 'https://accounts.google.com/o/oauth2/v2/auth?client_id=fake&state=synthetic'], check=True)\n"
+        f"        if {hang_on_auth!r}:\n"
+        "            time.sleep(30)\n"
+        "        time.sleep(0.25)\n"
+        "        token_dir = Path.home() / '.gemini' / 'antigravity-cli'\n"
+        "        token_dir.mkdir(parents=True, exist_ok=True)\n"
+        "        (token_dir / 'antigravity-oauth-token').write_text('synthetic-oauth-marker')\n"
+        "        resp = {'jsonrpc': '2.0', 'id': req['id'], 'result': {}}\n"
+        "        sys.stdout.write(json.dumps(resp) + '\\n')\n"
+        "        sys.stdout.flush()\n"
+        "        while True:\n"
+        "            time.sleep(1)\n"
+    )
+    binary.chmod(0o700)
+    return binary
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verified", [True, False])
+async def test_agy_acp_browser_oauth_login_in_bwrap_and_verify(tmp_path, monkeypatch, verified):
+    import json
+
+    from seatmux.adapters import agy_isolation
+    from seatmux.verification import snapshot
+
+    if not agy_isolation.available():
+        pytest.skip("bwrap is not installed")
+
+    binary = _make_fake_agy_acp(tmp_path)
+    home = tmp_path / "state"
+    profile = home / "profiles" / "agy-one"
+    account = Account("agy-one", "antigravity", profile=str(profile), executable=str(binary), mode="managed")
+    add_account(home, account)
+
+    async def fake_verify(store, name, *, quota_pool=None):
+        assert name == "agy-one"
+        assert not store.inflight()
+        if verified:
+            return snapshot("authenticated", checked_at=time.time(), auth_method="oauth-personal", code=0)
+        return snapshot("unauthenticated", checked_at=time.time(), code=0, error="auth_required")
+
+    import seatmux.login as login_mod
+    monkeypatch.setattr(login_mod, "verify_account", fake_verify)
+
+    sessions = LoginSessions(home, timeout=10)
+    session = sessions.start(account)
+    try:
+        seen_url = None
+        for _ in range(100):
+            current = sessions.get(session["id"])
+            if current["auth_url"]:
+                seen_url = current["auth_url"]
+                break
+            await asyncio.sleep(0.02)
+        assert seen_url == "https://accounts.google.com/o/oauth2/v2/auth?client_id=fake&state=synthetic"
+        await asyncio.wait_for(sessions.tasks[session["id"]], 5)
+        final = sessions.get(session["id"])
+        assert final["status"] == "completed"
+        assert final["auth_verified"] is verified
+        assert final["auth_url"] is None
+        assert final["native_exit_code"] == -15
+        methods = json.loads((profile / "methods.json").read_text())
+        assert methods == ["initialize", "authenticate"]
+        init_params = json.loads((profile / "init.json").read_text())
+        assert init_params["clientCapabilities"].get("auth", {}).get("terminal", False) is False
+        assert (profile / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").is_file()
+        store = Store(home)
+        try:
+            assert not store.inflight()
+        finally:
+            store.close()
+        assert not sessions.bridges and not sessions.processes and not sessions.leases
+        assert not list(home.glob(".login-*"))
+    finally:
+        await sessions.close()
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["timeout", "cancel"])
+async def test_agy_acp_browser_oauth_timeout_and_cancel_cleanup(tmp_path, action):
+    from seatmux.adapters import agy_isolation
+
+    if not agy_isolation.available():
+        pytest.skip("bwrap is not installed")
+
+    binary = _make_fake_agy_acp(tmp_path, hang_on_auth=True)
+    home = tmp_path / "state"
+    profile = home / "profiles" / "agy-two"
+    account = Account("agy-two", "antigravity", profile=str(profile), executable=str(binary), mode="managed")
+    add_account(home, account)
+
+    sessions = LoginSessions(home, timeout=0.4 if action == "timeout" else 10)
+    session = sessions.start(account)
+    try:
+        for _ in range(100):
+            current = sessions.get(session["id"])
+            if current["auth_url"]:
+                break
+            await asyncio.sleep(0.02)
+        if action == "timeout":
+            await asyncio.wait_for(sessions.tasks[session["id"]], 5)
+        else:
+            await sessions.cancel(session["id"])
+        final = sessions.get(session["id"])
+        assert final["status"] == ("timed_out" if action == "timeout" else "cancelled")
+        assert final["auth_verified"] is False
+        assert final["auth_url"] is None
+        assert not sessions.bridges and not sessions.processes and not sessions.leases
+        assert not list(home.glob(".login-*"))
+        store = Store(home)
+        try:
+            assert not store.inflight()
+        finally:
+            store.close()
+    finally:
+        await sessions.close()

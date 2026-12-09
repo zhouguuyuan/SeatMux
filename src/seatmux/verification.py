@@ -65,6 +65,7 @@ def oauth_accepted(data):
 
 
 def invalidate_verification(store, name):
+    store.invalidate_auth(name)
     store.save_verification(name, snapshot(checked_at=time.time()))
 
 
@@ -119,12 +120,16 @@ async def probe_account(spec, account, *, state_home, protected_paths=(), cwd=No
                        timeout=timeout), account, env, state_home=state_home,
             protected_paths=protected_paths, probe=True,
         )
-        return snapshot(
+        data = snapshot(
             "authenticated" if result.status == "success" else "error", checked_at=started,
             auth_method="oauth-personal" if result.status == "success" else None,
+            code=result.native_exit_code,
             error=None if result.status == "success" else (result.error or {}).get(
                 "code", "auth_mode_unverified"),
         )
+        if data["error"] and (result.error or {}).get("phase"):
+            data["error"]["phase"] = result.error["phase"]
+        return data
     args = ("auth", "status") if spec.name == "claude" else ("login", "status")
     process = await run_process(
         official_command(spec, account, args, cwd=cwd), cwd=str(cwd or state_home), env=env,
@@ -134,26 +139,66 @@ async def probe_account(spec, account, *, state_home, protected_paths=(), cwd=No
 
 
 async def verify_account(store, name, *, quota_pool=None, timeout=20.0):
+    pool = getattr(quota_pool, "verifications", None)
+    if pool is not None:
+        return await pool.query(name, timeout=timeout)
+    return await _verify_account(store, name, timeout=timeout)
+
+
+async def _verify_account(store, name, *, timeout=20.0, epoch=None):
     from seatmux.operations import protected_paths
 
+    epoch = store.auth_epoch(name) if epoch is None else epoch
     account = store.account(name)
     spec = get_agent(account.agent)
     started, lease = time.time(), None
     try:
         validate_account(spec, account, state_home=store.home, protected_paths=protected_paths(store))
-        _, lease = store.reserve(spec.name, "auth-check", account.name)
+        _, lease = store.reserve(spec.name, "auth-check", account.name,
+                                 purpose="observe" if spec.name == "antigravity" else "run")
         result = await probe_account(spec, account, state_home=store.home,
                                      protected_paths=protected_paths(store), timeout=timeout)
-        store.save_verification(name, result)
+        result["checked_at"] = started
+        store.save_verification(name, result, epoch=epoch)
     except SeatMuxError as exc:
         if exc.code in {"account_busy", "account_disabled"}:
             raise
         status = "unauthenticated" if exc.code == "profile_missing" else "blocked"
-        store.save_verification(name, snapshot(status, checked_at=started, error=exc.code))
+        store.save_verification(name, snapshot(status, checked_at=started, error=exc.code), epoch=epoch)
     finally:
         if lease is not None:
             store.release(lease)
     return public_verification(store.verification(name))
+
+
+class VerificationPool:
+    """与额度共享检查预算，同账号同代际合并核验。"""
+
+    def __init__(self, home, budget):
+        from seatmux.checks import SharedChecks
+        self.home = home
+        self.shared = SharedChecks(budget)
+
+    async def query(self, name, *, timeout=20.0):
+        from seatmux.store import Store
+        store = Store(self.home)
+        try:
+            epoch = store.auth_epoch(name)
+        finally:
+            store.close()
+
+        async def operation():
+            async with self.shared.semaphore:
+                store = Store(self.home)
+                try:
+                    return await _verify_account(store, name, timeout=timeout, epoch=epoch)
+                finally:
+                    store.close()
+
+        return await self.shared.call(name, (epoch, timeout), operation)
+
+    async def close(self):
+        await self.shared.close()
 
 
 async def detect_installations(name=None):

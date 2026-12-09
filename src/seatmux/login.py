@@ -6,6 +6,10 @@ import asyncio
 import time
 import uuid
 from pathlib import Path
+from typing import Any
+
+import acp
+from acp.schema import ClientCapabilities, DeniedOutcome, Implementation, RequestPermissionResponse
 
 from seatmux.adapters.registry import get_agent, validate_account
 from seatmux.browser_bridge import BrowserBridge, extract_authorization_url, validate_browser_login
@@ -17,6 +21,18 @@ from seatmux.verification import invalidate_verification, oauth_accepted, verify
 _MAX_SESSIONS = 20
 _MAX_OUTPUT = 512 * 1024
 _DEFAULT_TIMEOUT = 600.0
+
+
+class _LoginAcpClient:
+    """仅用于官方ACP浏览器认证握手的最小客户端；不授予任何工具权限。"""
+
+    async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
+        return None
+
+    async def request_permission(
+        self, session_id: str, tool_call: Any, options: list[Any], **kwargs: Any
+    ):
+        return RequestPermissionResponse(outcome=DeniedOutcome())
 
 
 class LoginSessions:
@@ -58,15 +74,16 @@ class LoginSessions:
         protected = protected_paths(store)
         validate_profile(account, store.home, create=True, protected_paths=protected)
         validate_account(spec, account, state_home=store.home, protected_paths=protected)
-        argv = official_command(spec, account, spec.login_args)
-        return spec, argv, build_environment(spec, account)
+        args = spec.run_args if spec.name == "antigravity" else spec.login_args
+        argv = official_command(spec, account, args)
+        return spec, argv, build_environment(spec, account), tuple(protected)
 
     def start(self, account: Account) -> dict:
         """先预留认证租约，再运行固定官方命令；不接受任意输入。"""
         loop = asyncio.get_running_loop()
         store = Store(self.home)
         try:
-            spec, argv, env = self._prepare(store, account)
+            spec, argv, env, protected = self._prepare(store, account)
             _, lease = store.reserve(spec.name, "auth", account.name)
             invalidate_verification(store, account.name)
         finally:
@@ -85,9 +102,27 @@ class LoginSessions:
             "created_at": time.time(),
         }
         self._remember(session)
+        bridge = None
         try:
             bridge = BrowserBridge(spec, home=self.home)
+            if spec.name == "antigravity":
+                from seatmux.adapters.agy_isolation import prepare_agy_launch
+
+                launch_argv, launch_env, launch_cwd = prepare_agy_launch(
+                    account,
+                    argv,
+                    state_home=self.home,
+                    protected_paths=protected,
+                    private_runtime=False,
+                    browser_bridge_dir=bridge.root,
+                )
+            else:
+                launch_argv = argv
+                launch_env = bridge.environment(env)
+                launch_cwd = str(self.home)
         except Exception:
+            if bridge is not None:
+                bridge.cleanup()
             store = Store(self.home)
             try:
                 store.release(lease)
@@ -97,7 +132,7 @@ class LoginSessions:
         self.bridges[session_id] = bridge
         self.leases[session_id] = lease
         task = loop.create_task(
-            self._run(session, lease, spec, argv, bridge.environment(env)),
+            self._run(session, lease, spec, launch_argv, launch_env, launch_cwd),
             name=f"seatmux.login.{session_id}",
         )
         self.tasks[session_id] = task
@@ -143,18 +178,20 @@ class LoginSessions:
         # 父进程已退出时也要回收仍持有输出管道的服务子孙。
         await terminate_process(process, grace=0.3)
 
-    async def _run(self, session, lease, spec, argv, env):
+    async def _run(self, session, lease, spec, argv, env, cwd=None):
         session_id = session["id"]
         process = None
+        connection = None
         bridge = self.bridges[session_id]
-        stdout_task = stderr_task = wait_task = None
+        stdout_task = stderr_task = wait_task = auth_task = None
+        is_acp = spec.name == "antigravity"
         try:
             try:
                 process = await asyncio.create_subprocess_exec(
                     *argv,
                     env=env,
-                    cwd=str(self.home),
-                    stdin=asyncio.subprocess.DEVNULL,
+                    cwd=cwd or str(self.home),
+                    stdin=asyncio.subprocess.PIPE if is_acp else asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     start_new_session=True,
@@ -164,54 +201,131 @@ class LoginSessions:
                 session.update(status="failed", message=f"无法启动官方CLI：{redact(str(exc))}")
                 return
             self.processes[session_id] = process
-            stdout_task = asyncio.create_task(
-                self._read_stream(process.stdout, session=session, spec=spec)
-            )
-            stderr_task = asyncio.create_task(
-                self._read_stream(process.stderr, session=session, spec=spec)
-            )
-            wait_task = asyncio.create_task(process.wait())
             deadline = asyncio.get_running_loop().time() + self.timeout
-            while process.returncode is None:
-                candidate = bridge.poll()
-                if candidate and not session["auth_url"]:
-                    session.update(
-                        status="auth_url_available",
-                        auth_url=candidate,
-                        message="已取得官方认证地址；正在等待官方CLI结束。这不表示认证已成功。",
+            if is_acp:
+                if process.stdin is None or process.stdout is None:
+                    session.update(status="failed", message="官方ACP进程没有可用的标准输入输出。")
+                    return
+                stderr_task = asyncio.create_task(self._read_stream(process.stderr))
+                connection = acp.connect_to_agent(_LoginAcpClient(), process.stdin, process.stdout)
+
+                async def _authenticate():
+                    initialized = await connection.initialize(
+                        acp.PROTOCOL_VERSION,
+                        client_capabilities=ClientCapabilities(
+                            fs={"readTextFile": False, "writeTextFile": False},
+                            terminal=False,
+                            auth={"terminal": False},
+                        ),
+                        client_info=Implementation(name="seatmux", version="0.1.0"),
                     )
-                remaining = deadline - asyncio.get_running_loop().time()
-                if remaining <= 0:
-                    await self._kill(process)
-                    session.update(
-                        status="timed_out",
-                        message="官方认证等待超时；已回收自有进程组，认证状态未核实。",
-                    )
-                    break
-                # wait不取消底层wait_task，也不会在短轮询超时边界吞掉用户取消。
-                await asyncio.wait({wait_task}, timeout=min(remaining, 0.1))
-            else:
-                code = process.returncode
-                candidate = bridge.poll()
-                if candidate and not session["auth_url"]:
-                    session["auth_url"] = candidate
-                if code == 0:
-                    session.update(
-                        status="completed",
-                        message="官方CLI已退出；SeatMux未核实认证结果，也未写入登录历史。",
-                    )
+                    methods = {method.id for method in (initialized.auth_methods or [])}
+                    if "oauth-personal" not in methods:
+                        raise SeatMuxError("auth_mode_unverified", "官方ACP未提供个人OAuth认证方法。")
+                    await connection.authenticate("oauth-personal")
+
+                auth_task = asyncio.create_task(_authenticate(), name=f"seatmux.login.acp.{session_id}")
+                while not auth_task.done():
+                    candidate = bridge.poll()
+                    if candidate and not session["auth_url"]:
+                        session.update(
+                            status="auth_url_available",
+                            auth_url=candidate,
+                            message="已取得官方认证地址；正在等待官方CLI结束。这不表示认证已成功。",
+                        )
+                    remaining = deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        auth_task.cancel()
+                        await asyncio.gather(auth_task, return_exceptions=True)
+                        await self._kill(process)
+                        session.update(
+                            status="timed_out",
+                            message="官方认证等待超时；已回收自有进程组，认证状态未核实。",
+                        )
+                        break
+                    await asyncio.wait({auth_task}, timeout=min(remaining, 0.1))
                 else:
-                    session.update(
-                        status="failed",
-                        message=f"官方CLI退出码 {code}；认证状态未核实。",
-                    )
-            # 先回收所有子孙，再等待输出 EOF，避免父进程正常退出后管道永不关闭。
-            await self._kill(process)
-            if stdout_task and stderr_task:
-                _stdout, stdout_overflow = await stdout_task
-                _stderr, stderr_overflow = await stderr_task
-                if stdout_overflow or stderr_overflow:
-                    session["message"] += " 输出已截断。"
+                    candidate = bridge.poll()
+                    if candidate and not session["auth_url"]:
+                        session["auth_url"] = candidate
+                    exc = auth_task.exception()
+                    if exc is not None:
+                        session.update(
+                            status="failed",
+                            message=f"官方ACP个人OAuth失败：{redact(str(exc))}",
+                        )
+                    else:
+                        session.update(
+                            status="completed",
+                            message="官方ACP个人OAuth认证回执成功；正在核验登录态。",
+                        )
+                if process.stdin is not None:
+                    process.stdin.close()
+                if connection is not None:
+                    try:
+                        await asyncio.wait_for(connection.close(), timeout=0.5)
+                    except Exception:
+                        pass
+                if session["status"] == "completed":
+                    try:
+                        await asyncio.wait_for(process.wait(), timeout=0.3)
+                    except TimeoutError:
+                        pass
+                await self._kill(process)
+                session["native_exit_code"] = process.returncode
+                if stderr_task:
+                    _stderr, stderr_overflow = await stderr_task
+                    if stderr_overflow:
+                        session["message"] += " 输出已截断。"
+            else:
+                stdout_task = asyncio.create_task(
+                    self._read_stream(process.stdout, session=session, spec=spec)
+                )
+                stderr_task = asyncio.create_task(
+                    self._read_stream(process.stderr, session=session, spec=spec)
+                )
+                wait_task = asyncio.create_task(process.wait())
+                while process.returncode is None:
+                    candidate = bridge.poll()
+                    if candidate and not session["auth_url"]:
+                        session.update(
+                            status="auth_url_available",
+                            auth_url=candidate,
+                            message="已取得官方认证地址；正在等待官方CLI结束。这不表示认证已成功。",
+                        )
+                    remaining = deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        await self._kill(process)
+                        session.update(
+                            status="timed_out",
+                            message="官方认证等待超时；已回收自有进程组，认证状态未核实。",
+                        )
+                        break
+                    # wait不取消底层wait_task，也不会在短轮询超时边界吞掉用户取消。
+                    await asyncio.wait({wait_task}, timeout=min(remaining, 0.1))
+                else:
+                    code = process.returncode
+                    candidate = bridge.poll()
+                    if candidate and not session["auth_url"]:
+                        session["auth_url"] = candidate
+                    if code == 0:
+                        session.update(
+                            status="completed",
+                            message="官方CLI已退出；SeatMux未核实认证结果，也未写入登录历史。",
+                        )
+                    else:
+                        session.update(
+                            status="failed",
+                            message=f"官方CLI退出码 {code}；认证状态未核实。",
+                        )
+                # 先回收所有子孙，再等待输出 EOF，避免父进程正常退出后管道永不关闭。
+                await self._kill(process)
+                session["native_exit_code"] = process.returncode
+                if stdout_task and stderr_task:
+                    _stdout, stdout_overflow = await stdout_task
+                    _stderr, stderr_overflow = await stderr_task
+                    if stdout_overflow or stderr_overflow:
+                        session["message"] += " 输出已截断。"
             if session["status"] == "completed":
                 # 官方登录已结束且子孙已回收，释放认证租约后才能取得检查租约。
                 store = Store(self.home)
@@ -235,14 +349,30 @@ class LoginSessions:
                     store.close()
         except asyncio.CancelledError:
             session.update(status="cancelled", message="认证会话已取消；已回收自有进程组。", auth_url=None)
+            if auth_task and not auth_task.done():
+                auth_task.cancel()
+                await asyncio.gather(auth_task, return_exceptions=True)
             if process is not None and process.returncode is None:
                 await self._kill(process)
+            if process is not None:
+                session["native_exit_code"] = process.returncode
             raise
         except Exception as exc:
             session.update(status="failed", message=f"认证会话失败：{redact(str(exc))}")
         finally:
+            if auth_task and not auth_task.done():
+                auth_task.cancel()
+                await asyncio.gather(auth_task, return_exceptions=True)
+            if process is not None and process.stdin is not None:
+                process.stdin.close()
+            if connection is not None:
+                try:
+                    await asyncio.wait_for(connection.close(), timeout=0.5)
+                except Exception:
+                    pass
             if process is not None:
                 await self._kill(process)
+                session.setdefault("native_exit_code", process.returncode)
             readers = [task for task in (stdout_task, stderr_task, wait_task) if task]
             for task in readers:
                 if not task.done():
