@@ -358,6 +358,9 @@ async def open_login(home, account, jobs):
             "message": "当前没有可用GUI/系统终端，请复制命令到本机终端执行；这不表示认证已成功。",
             **details,
         }
+    jobs.reap_launchers()
+    if any(name == account.name for name, _process in jobs.launchers):
+        return dict(jobs.login_requests[account.name], **details)
     jobs.login_requests.pop(account.name, None)
     try:
         process = subprocess.Popen(
@@ -370,18 +373,15 @@ async def open_login(home, account, jobs):
     except OSError as exc:
         return {"status": "terminal_unavailable", "message": redact(str(exc)), **details}
     jobs.launchers.append((account.name, process))
-    await asyncio.sleep(0.15)
-    jobs.reap_launchers()
-    result = jobs.login_requests.get(account.name)
-    if result and result["status"] == "terminal_unavailable":
-        return dict(result, **details)
     result = {
         "status": "terminal_requested",
         "message": "已请求打开官方登录／配置终端；请按官方步骤操作。这不表示认证已成功。",
         **details,
     }
     jobs.login_requests[account.name] = result
-    return result
+    await asyncio.sleep(0.15)
+    jobs.reap_launchers()
+    return dict(jobs.login_requests.get(account.name, result), **details)
 
 
 def create_app(home, *, port: int):
@@ -672,10 +672,19 @@ def create_app(home, *, port: int):
             "verify", operation, dedupe=("verify", name), agent=spec.name, account=name,
         )}
 
+    @app.get("/api/accounts/{name}/login")
+    async def active_login(name: str):
+        with connection(home) as store:
+            store.account(name)
+        return {"session": logins.active(name)}
+
     @app.post("/api/accounts/{name}/login")
     async def login(name: str, data: Login):
         with connection(home) as store:
             account = store.account(name)
+            existing = logins.active(name) if data.mode == "auto" else None
+            if existing is not None:
+                return {"session": existing}
             if store.inflight().get(name, 0):
                 raise SeatMuxError("account_busy", "账号正在使用，不能同时登录")
         spec = get_agent(account.agent)

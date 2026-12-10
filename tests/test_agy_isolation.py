@@ -106,6 +106,7 @@ def test_environment_is_allowlisted_and_allowed_env_is_rejected(tmp_path, monkey
     # updater开关由额度调用点设置，不能偷偷改变普通任务/登录环境。
     assert "AGY_CLI_DISABLE_AUTO_UPDATE" not in env
     assert "DBUS_SESSION_BUS_ADDRESS" not in env
+    assert "DISPLAY" not in env and "WAYLAND_DISPLAY" not in env
     with pytest.raises(SeatMuxError) as error:
         agy_isolation.prepare_agy_launch(
             account("one", profile, allowed_env=("AGY_AUTH_TOKEN",)),
@@ -211,6 +212,8 @@ def test_prepare_agy_launch_with_browser_bridge_dir_and_validation(tmp_path, mon
     )
     assert env["BROWSER"] == "/opt/seatmux/bridge/browser-helper"
     assert env["PATH"].startswith("/opt/seatmux/bridge:")
+    assert env["DISPLAY"] == ":seatmux-browser-bridge"
+    assert "WAYLAND_DISPLAY" not in env
     assert "--bind" in command
     idx = command.index(str(bridge_dir))
     assert command[idx - 1] == "--bind"

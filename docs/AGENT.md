@@ -51,9 +51,17 @@ reply = client.chat.completions.create(
 print(reply.choices[0].message.content)
 ```
 
-每次模型请求新建私有 ACP 会话，完整历史以带角色/工具ID的结构化消息重建上下文；返回后回收进程、MCP 和租约。**无粘滞ID、会话表或跨任务持久映射**。模型通道不挂载用户项目，不执行调用方的文件/Shell工具。
+每次模型请求新建私有 ACP 会话，完整历史以带角色/工具ID的结构化消息重建上下文；返回后回收进程、MCP 和租约。已预留账号的失败或取消尝试同样写入现有最小运行摘要，保留状态、原生退出码与耗时，不保存提示词或响应正文；具体错误仍通过调用协议返回，不把失败任务从历史中丢弃。**无粘滞ID、会话表或跨任务持久映射**。模型通道不挂载用户项目，不执行调用方的文件/Shell工具。
 
-ACP 中继兼容旧式 `mcp_seatmux_tN` 和 agy 1.5.26 起的惰性 `call_mcp_tool`（[官方 MCP 文档](https://antigravity.google/docs/mcp/)、[CLI 变更说明](https://github.com/google-antigravity/antigravity-cli/blob/main/CHANGELOG.md)）。后者只接受恰好包含 `ServerName/ToolName/Arguments` 的结构化 `rawInput`：服务器必须是本会话注册的 `seatmux`、工具必须属于本会话声明集合、参数必须是对象，且只能选择 `allow_once`。这只放行中继传输，真正业务工具仍等待调用方权限检查及 `tool_result`；其他服务器、未知工具、原生命令或字段不明时保持拒绝，不从标题猜测权限。遇到 `permission_required` 应核对实际工具身份和声明，不修改全局权限来消除错误。回归入口：`.venv/bin/python -m pytest -q tests/test_messages_bridge.py tests/test_model_api.py`。
+ACP 中继兼容旧式 `mcp_seatmux_tN` 和 agy 1.5.26 起的惰性 `call_mcp_tool`（[官方 MCP 文档](https://antigravity.google/docs/mcp/)、[CLI 变更说明](https://github.com/google-antigravity/antigravity-cli/blob/main/CHANGELOG.md)）。后者只接受恰好包含 `ServerName/ToolName/Arguments` 的结构化 `rawInput`：服务器必须是本会话注册的 `seatmux`、工具必须属于本会话声明集合、参数必须是对象，且只能选择 `allow_once`。这只放行中继传输，真正业务工具仍等待调用方权限检查及 `tool_result`；其他服务器、未知工具、原生命令或字段不明时保持拒绝，不从标题猜测权限。遇到 `permission_required` 应核对实际工具身份和声明，不修改全局权限来消除错误。模型桥接的拒绝诊断只保留工具 `name/kind`，不回显可能包含命令参数或凭据的 `title/raw_input`；JSON 与 SSE 错误遵循同一约定。回归入口：`.venv/bin/python -m pytest -q tests/test_messages_bridge.py tests/test_model_api.py`。
+
+为避免惰性工具发现依赖被禁止的原生文件读取，中继额外预加载两个小型入口：`tool_catalog` 只返回本次调用方声明的名称、描述或指定工具的完整 schema；`tool_dispatch` 按原始工具名转发调用，仍等待调用方的权限判断和结果。原来的 `tN` MCP 工具保持兼容，业务 schema 不全部强制 eager，避免大工具集被 agy 的 customization 预算截断。两个入口使用官方 [1.5.26 发布说明](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.26) 支持的 `_meta["antigravity/alwaysLoad"]`，不放宽原生文件/Shell 权限。未知名称或非法参数返回 MCP `isError`，可在同一会话修正，不以断线或换模型重放处理。回归：`.venv/bin/python -m pytest -q tests/test_tool_discovery.py tests/test_messages_bridge.py tests/test_model_api.py`。
+
+直接调用 `model-session` 时，每行必须为 JSON 对象；首条 `start` 的 `prompt` 须为字符串，`model` 须为非空字符串，后续 `tool_result.id` 须为本次待处理调用的非空字符串 ID。工具目录须为列表，名称唯一且为非空字符串，描述须为字符串，提供的 `input_schema` 须为对象；该校验在账号预留和原生进程启动前完成，省略描述/schema 的兼容默认值保留。非法协议消息会返回结构化 `error` 并结束会话；若任务已经启动，先清理 MCP、原生进程和租约，不自动重放，也不承诺在已结束的 NDJSON 会话内重试。正常业务工具失败应交回合法的 `tool_result` 并设置 `is_error`。回归：`.venv/bin/python -m pytest -q tests/test_messages_bridge.py tests/test_model_api.py`。
+
+原生 NDJSON 桥接接受调用方 `ToolSearch` 返回的标准 `tool_reference` 内容块（字段 `tool_name`），并在返回 MCP 前展开为文本形式的名称、完整 schema 与中继入口信息；普通文本内容和 `is_error` 保留。引用只能指向启动时 `tools` 中已经声明的工具，未知/格式错误的引用明确报错，不从搜索结果注册新工具，也不修改调用方的历史。协议依据：[自定义 tool search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool#custom-tool-search-implementation)、[MCP 工具结果内容类型](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#tool-result)。
+
+原生 NDJSON 的 `tool_result` 也会将客户端 `image.source` 内联 base64 图片转换为 MCP 的 `image.data/mimeType`（PNG、JPEG、GIF、WebP）；文本顺序、错误标志和图片 annotations 保留，已经是 MCP 格式的图片不改写。URL source 或缺少有效字段时明确报错，不自动访问外部 URL，也不把该能力扩展为 Chat Completions 入站多模态支持。回归：`.venv/bin/python -m pytest -q tests/test_tool_result_images.py`。
 
 最小无副作用工具循环示例（纯 echo 由调用方执行；真实工具仍需调用方自己的权限检查）：
 

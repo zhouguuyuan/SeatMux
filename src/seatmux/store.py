@@ -47,9 +47,13 @@ class Store:
         self.home = Path(home or default_home()).expanduser().absolute()
         self.home.mkdir(parents=True, mode=0o700, exist_ok=True)
         self.path = self.home / "state.sqlite3"
-        # 先以0600创建，避免SQLite创建到chmod之间泄露元数据。
-        fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
-        os.close(fd)
+        # 首次建库仍为0600；已有文件只交SQLite打开，避免裸close释放同进程的POSIX锁。
+        try:
+            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            os.close(fd)
         self.db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")

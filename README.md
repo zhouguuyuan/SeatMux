@@ -221,7 +221,9 @@ seatmux restart --no-open
 - **默认浏览器认证**：Antigravity、Claude Code、Codex。SeatMux 委托官方 CLI，将通过校验的官方授权 URL 交给浏览器；回调与凭证交换仍由官方客户端处理，不伪造 OAuth，不向 Web 返回密码、验证码、token 或 OAuth code。
 - **备用官方终端**：保留在连接向导的高级选项中；仅在浏览器流程不可用时使用。必要确认和认证输入只在官方 CLI 中完成，凭据不搬运到 SeatMux。
 
-Web 登录会话只在当前 UI 服务内存中保留；管理台本身使用普通 loopback URL，可跨标签页访问，服务重启后也可重新打开同一固定端口。
+Web 登录会话只在当前 UI 服务内存中保留；管理台本身使用普通 loopback URL，可跨标签页访问，服务重启后也可重新打开同一固定端口。登录响应丢失时，页面会通过 `GET /api/accounts/{name}/login` 找回该账号的活动会话；刷新页面后再次点击浏览器认证也会复用已有会话，不重复启动进程。已结束或服务重启前的会话不会作为活动会话恢复。备用终端在启动器仍运行时按账号去重，认证互斥继续由官方 CLI 入口的账号租约负责。
+
+Antigravity 1.5.x 会先检查 `DISPLAY`，再调用 `xdg-open`（[上游问题 #1580](https://github.com/google-antigravity/antigravity-cli/issues/1580)）。SeatMux 仅在挂载私有浏览器交接助手的登录进程中设置专用 `DISPLAY` 标记，让官方授权地址交给同机浏览器；不挂载显示 socket、不暴露宿主桌面或 keyring，普通任务不设置此标记。复用现有助手即可保留官方 loopback 回调，无需采用[终端授权码中继方案](https://github.com/pingdotgg/t3code/pull/38386)。若再次出现 `No browser is available here`，请重启加载旧代码的 SeatMux 服务后重新连接。此路径已用 `agy 1.5.27` 验证授权地址与取消清理；账号授权成功仍须由用户完成官方页面并通过登录态检查。
 
 可通过以下命令查看本地环境与各 CLI 的安装检测状态：
 

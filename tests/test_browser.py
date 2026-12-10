@@ -111,6 +111,21 @@ with HTTPServer(('127.0.0.1', 0), Callback) as server:
                     f'<a id="consent" href="{escape(callback, quote=True)}">同意测试授权</a>'))
 
             await page.context.route('https://auth.openai.com/**', synthetic_consent)
+            dropped_logins = []
+            recovery_reads = []
+
+            async def lose_first_login_response(route):
+                if route.request.method == 'POST' and not dropped_logins:
+                    response = await route.fetch()
+                    payload = await response.json()
+                    dropped_logins.append(payload['session']['id'])
+                    await route.abort()
+                else:
+                    if route.request.method == 'GET':
+                        recovery_reads.append(route.request.url)
+                    await route.continue_()
+
+            await page.route('**/api/accounts/*/login', lose_first_login_response)
             await page.goto(url)
             await expect(page.locator('#view-run')).to_be_visible()
             assert '#token=' not in page.url
@@ -144,6 +159,10 @@ with HTTPServer(('127.0.0.1', 0), Callback) as server:
                 popup = await popup_event.value
                 await popup.wait_for_url('https://auth.openai.com/**')
                 assert await popup.evaluate('window.opener === null')
+                if index == 1:
+                    assert len(dropped_logins) == 1 and len(recovery_reads) == 1
+                    response = await page.request.get(recovery_reads[0])
+                    assert (await response.json())['session']['id'] == dropped_logins[0]
                 await popup.locator('#consent').click()
                 await expect(page.locator('#login-status')).to_contain_text('已连接', timeout=10000)
                 await expect(page.locator('#login-advanced')).not_to_have_attribute('open', '')
@@ -413,7 +432,13 @@ for line in sys.stdin:
                 store.close()
             await navigate("quota")
             (home / 'profiles' / 'fixture' / 'quota-fail').touch()
-            await page.locator('#view-quota [data-account="fixture"] .refresh-action').click()
+            async with page.expect_response(
+                lambda response: response.url.endswith('/api/quota/refresh')
+                and response.request.method == 'POST'
+            ) as refreshed:
+                await page.locator('#view-quota [data-account="fixture"] .refresh-action').click()
+            refresh_response = await refreshed.value
+            assert refresh_response.status == 202, await refresh_response.text()
             await expect(page.locator('#view-quota [data-account="fixture"]')).to_contain_text(
                 "需要登录", timeout=10000
             )

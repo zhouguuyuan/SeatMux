@@ -323,6 +323,11 @@ def prepare_agy_launch(
         else "/usr/local/bin:/usr/bin:/bin",
     )
 
+    if bridge_dir is not None:
+        # agy 1.5先检查DISPLAY才调用xdg-open；此处只启用私有链接助手，
+        # 不挂载显示socket、不继承宿主DISPLAY，官方loopback回调仍由agy处理。
+        env["DISPLAY"] = ":seatmux-browser-bridge"
+
     command = [
         shutil.which(_BWRAP) or _BWRAP,
         "--unshare-user",

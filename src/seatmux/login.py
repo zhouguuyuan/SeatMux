@@ -144,6 +144,15 @@ class LoginSessions:
         except KeyError:
             raise SeatMuxError("login_not_found", "认证会话不存在或已从内存缓存移除") from None
 
+    def active(self, account: str) -> dict | None:
+        """按账号恢复当前认证，不创建第二个进程或占用第二份租约。"""
+        for session in reversed(self.sessions.values()):
+            if session["account"] == account and session["status"] in {
+                "starting", "auth_url_available", "verifying",
+            }:
+                return self._public(session)
+        return None
+
     async def _read_stream(self, stream, *, session=None, spec=None):
         data = bytearray()
         overflow = False

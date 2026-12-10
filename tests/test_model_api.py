@@ -49,9 +49,10 @@ for line in sys.stdin:
         last = history[-1] if history else {'role':'user','content':raw}
         content = last['content']
         if content == 'WAIT': time.sleep(60)
-        if content == 'DENY':
+        if content in ('DENY', 'DENY_SECRET'):
+            title = 'curl --password synthetic-secret-must-not-be-echoed' if content == 'DENY_SECRET' else 'native'
             send({'jsonrpc':'2.0','id':'permission','method':'session/request_permission','params':{
-                'sessionId':'s','toolCall':{'toolCallId':'x','title':'native','name':'run_shell_command'},
+                'sessionId':'s','toolCall':{'toolCallId':'x','title':title,'name':'run_shell_command'},
                 'options':[{'optionId':'allow','name':'Allow','kind':'allow_once'}]}})
             for answer in sys.stdin:
                 if json.loads(answer).get('id') == 'permission': break
@@ -62,10 +63,33 @@ for line in sys.stdin:
         if content == 'CRASH':
             text('not-success')
             os._exit(9)
-        if content == 'tools' or (last['role']=='tool' and content.startswith('step:') and int(content[5:]) < 29):
-            step = 0 if content == 'tools' else int(content[5:])+1
-            data = json.dumps({'jsonrpc':'2.0','id':1,'method':'tools/call',
-                'params':{'name':'t0','arguments':{'step':step}}}).encode()
+        if content == 'discover-tools':
+            headers = {h['name']:h['value'] for h in server['headers']}
+            def mcp(method, params):
+                data = json.dumps({'jsonrpc':'2.0','id':1,'method':method,'params':params}).encode()
+                req = urllib.request.Request(server['url'], data=data, headers=headers)
+                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as response:
+                    return json.load(response)['result']
+            definitions = mcp('tools/list', {})['tools']
+            eager = {t['name'] for t in definitions if t.get('_meta',{}).get('antigravity/alwaysLoad')}
+            assert eager == {'tool_catalog','tool_dispatch'}, eager
+            # 模拟 agy 先读取工具 schema，再走 eager 中继；不请求原生文件权限。
+            for name in ('tool_catalog', 'tool_dispatch'):
+                send({'jsonrpc':'2.0','id':'permission','method':'session/request_permission','params':{
+                    'sessionId':'s','toolCall':{'toolCallId':name,'title':name,'name':'mcp_seatmux_'+name},
+                    'options':[{'optionId':'allow','name':'Allow','kind':'allow_once'}]}})
+                for answer in sys.stdin:
+                    answer = json.loads(answer)
+                    if answer.get('id') == 'permission':
+                        assert answer['result']['outcome']['outcome'] == 'selected', answer
+                        break
+            schema = json.loads(mcp('tools/call', {'name':'tool_catalog','arguments':{'names':['Read']}})['content'][0]['text'])
+            assert schema['tools'][0]['name'] == 'Read' and schema['tools'][0]['input_schema']['type'] == 'object'
+        if content in ('tools', 'discover-tools') or (last['role']=='tool' and content.startswith('step:') and int(content[5:]) < 29):
+            step = 0 if content in ('tools', 'discover-tools') else int(content[5:])+1
+            params = ({'name':'tool_dispatch','arguments':{'name':'Read','arguments':{'step':step}}}
+                      if content == 'discover-tools' else {'name':'t0','arguments':{'step':step}})
+            data = json.dumps({'jsonrpc':'2.0','id':1,'method':'tools/call', 'params':params}).encode()
             headers = {h['name']:h['value'] for h in server['headers']}
             req = urllib.request.Request(server['url'], data=data, headers=headers)
             try:
@@ -168,6 +192,18 @@ def test_single_tool_yield_has_no_waiting_native_process(model_gateway):
     assert value["seatmux"]["process_cleanup"] in ("exited", "terminated")
 
 
+def test_discovery_to_dispatch_uses_same_acp_without_native_file_permissions(model_gateway):
+    client, home, log, app = model_gateway
+    response = client.post("/v1/chat/completions", json=request("discover-tools", tools=TOOLS, timeout=3))
+    assert response.status_code == 200, response.text
+    value = response.json()
+    assert value["choices"][0]["finish_reason"] == "tool_calls"
+    call = value["choices"][0]["message"]["tool_calls"][0]
+    assert call["function"]["name"] == "Read"
+    assert json.loads(call["function"]["arguments"]) == {"step": 0}
+    assert len(log.read_text().splitlines()) == 1
+
+
 def test_thirty_tool_rounds_rebuild_history_with_no_live_sessions(model_gateway):
     client, home, log, app = model_gateway
     body = request("tools", tools=TOOLS)
@@ -219,6 +255,27 @@ def test_runtime_errors_never_emit_success_end(model_gateway, content):
     else:
         assert response.status_code >= 400
     assert len(log.read_text().splitlines()) == 1
+    store = Store(home)
+    try:
+        history = store.run_history()
+        assert history["total"] == 1
+        row = history["runs"][0]
+        assert row["status"] == "error" and row["account"] == "one"
+        assert row["duration"] > 0 and row["native_exit_code"] is not None
+        assert "response" not in row and "prompt" not in row
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_denied_tool_title_is_not_echoed_to_model_api(model_gateway, stream):
+    client, home, log, app = model_gateway
+    response = client.post("/v1/chat/completions", json=request("DENY_SECRET", stream=stream))
+    assert "permission_required" in response.text and "run_shell_command" in response.text
+    assert "synthetic-secret-must-not-be-echoed" not in response.text
+    assert "[DONE]" not in response.text
+    if not stream:
+        assert response.status_code >= 400
 
 
 def test_model_deadline_reaps_fake_process_and_lease(model_gateway):
@@ -340,6 +397,81 @@ def test_legacy_model_session_keeps_tool_future_until_result(model_gateway):
             assert [e["type"] for e in events] == ["ready", "tool", "text"]
             assert not store.inflight()
         finally:
+            store.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("command", [None, [], 1, "tool_result",
+    {"type": "tool_result", "id": []}, {"type": "tool_result", "id": {}}])
+def test_legacy_model_session_bad_command_cleans_process_and_lease(model_gateway, command):
+    from seatmux.messages import execute_model
+
+    client, home, log, app = model_gateway
+
+    async def run():
+        reader = asyncio.StreamReader()
+
+        def emit(event):
+            if event["type"] == "tool":
+                reader.feed_data((json.dumps(command) + "\n").encode())
+
+        store = Store(home)
+        try:
+            with pytest.raises(ValueError):
+                await execute_model(store, {"model": "gemini-test", "prompt": "tools",
+                    "tools": [{"name": "Read", "input_schema": {"type": "object"}}], "timeout": 2}, reader, emit)
+            assert not store.inflight()
+            history = store.run_history()
+            assert history["total"] == 1 and history["runs"][0]["status"] == "error"
+            for pid in log.read_text().splitlines():
+                with pytest.raises(ProcessLookupError):
+                    os.kill(int(pid), 0)
+        finally:
+            store.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("cancel_mode", ["task", "command", "disconnect"])
+def test_cancelled_model_attempt_keeps_summary_without_body(model_gateway, cancel_mode):
+    from seatmux.messages import execute_model
+
+    client, home, log, app = model_gateway
+
+    async def run():
+        ready = asyncio.Event()
+        store = Store(home)
+        reader = asyncio.StreamReader()
+        task = asyncio.create_task(execute_model(store,
+            {"model": "gemini-test", "prompt": "WAIT", "timeout": 5}, reader,
+            lambda event: ready.set() if event["type"] == "ready" else None))
+        try:
+            await asyncio.wait_for(ready.wait(), 3)
+            if cancel_mode == "task":
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                if cancel_mode == "command":
+                    reader.feed_data(b'{"type":"cancel"}\n')
+                else:
+                    reader.feed_eof()
+                with pytest.raises(SeatMuxError) as error:
+                    await task
+                assert error.value.code == "cancelled"
+            assert not store.inflight()
+            history = store.run_history()
+            assert history["total"] == 1
+            row = history["runs"][0]
+            assert row["status"] == "cancelled" and row["account"] == "one"
+            assert row["native_exit_code"] in (0, -signal.SIGTERM)
+            assert row["duration"] > 0
+            assert "response" not in row and "prompt" not in row
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
             store.close()
 
     asyncio.run(run())

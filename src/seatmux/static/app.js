@@ -501,7 +501,13 @@
       if (state.loginPopup) state.loginPopup.opener = null;
     }
     setLoginStep('prepare');
-    const result = await request(`/api/accounts/${encodeURIComponent(account.name)}/login`, { method: 'POST', body: { mode } });
+    const endpoint = `/api/accounts/${encodeURIComponent(account.name)}/login`;
+    let result = await request(endpoint, { method: 'POST', body: { mode } });
+    if (mode === 'auto' && result.error && (result.deliveryUnknown || ['network_error', 'invalid_response'].includes(result.error.code))) {
+      const recovered = await request(endpoint);
+      if (recovered.session) result = recovered;
+      else result = { error: { code: 'login_delivery_unknown', message: '认证请求的结果尚未确认；恢复连接后可再次点击浏览器认证，继续已有会话，不会重复启动。' } };
+    }
     state.loginPending = false;
     if (handleError(result)) { closeBlankLoginPopup(); return; }
     els.authLink.hidden = true; els.authLink.removeAttribute('href'); text(els.loginStatus, '');

@@ -1,6 +1,7 @@
 """原生模型桥接不执行客户端工具；调用结果只能由持有者交回。"""
 import asyncio
 import json
+import sys
 
 import pytest
 
@@ -22,6 +23,20 @@ async def test_only_registered_mcp_transport_is_allowed_not_business_tools():
 
 
 @pytest.mark.asyncio
+async def test_denied_native_tool_diagnostic_omits_command_title_and_arguments():
+    from acp.schema import PermissionOption, ToolCall
+
+    secret = "synthetic-secret-must-not-be-echoed"
+    client = ModelClient(lambda event: None)
+    result = await client.request_permission("s", ToolCall(tool_call_id="x", name="run_command", kind="execute",
+        title=f"curl --password {secret}", raw_input={"command": f"curl --password {secret}"}),
+        [PermissionOption(option_id="once", name="Allow once", kind="allow_once")])
+    assert result.outcome.outcome != "selected" and client.permission_required
+    assert client.denied_tool == {"name": "run_command", "kind": "execute"}
+    assert secret not in json.dumps(client.denied_tool)
+
+
+@pytest.mark.asyncio
 async def test_mcp_tool_roundtrip_preserves_name_arguments_and_error():
     events = []
     relay = ToolRelay([{"name": "Read", "description": "读文件", "input_schema": {"type": "object"}}], events.append)
@@ -34,6 +49,47 @@ async def test_mcp_tool_roundtrip_preserves_name_arguments_and_error():
     assert await task == {"content": [{"type": "text", "text": "未授权"}], "isError": True}
     with pytest.raises(ValueError, match="未知"):
         relay.resolve({"id": call["id"], "content": "重复"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_id", [[], {}, None, "", 1, True])
+async def test_bad_result_id_does_not_complete_or_replace_pending_call(bad_id):
+    events = []
+    relay = ToolRelay([{"name": "Read", "input_schema": {"type": "object"}}], events.append)
+    task = asyncio.create_task(relay.call("t0", {}))
+    await asyncio.sleep(0)
+    try:
+        with pytest.raises(ValueError):
+            relay.resolve({"id": bad_id, "content": "bad"})
+        assert not task.done() and len(events) == 1
+        relay.resolve({"id": events[0]["id"], "content": "corrected"})
+        assert await task == {"content": [{"type": "text", "text": "corrected"}], "isError": False}
+    finally:
+        await relay.close()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial", [None, [], 1, "start", {"type": "start"},
+    {"type": "start", "prompt": "x"}, {"type": "start", "prompt": [], "model": "gemini-test"},
+    {"type": "start", "prompt": "x", "model": []}])
+async def test_model_session_bad_start_returns_structured_error(tmp_path, initial):
+    process = await asyncio.create_subprocess_exec(sys.executable, "-m", "seatmux", "--home", str(tmp_path / "state"),
+        "model-session", stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate((json.dumps(initial) + "\n").encode()), 10)
+        assert process.returncode == 1
+        events = [json.loads(line) for line in stdout.splitlines()]
+        assert len(events) == 1
+        assert events[0]["type"] == "error" and events[0]["status"] == "error"
+        expected_code = "model_required" if isinstance(initial, dict) and isinstance(initial.get("prompt"), str) else "model_bridge_failed"
+        assert events[0]["error"]["code"] == expected_code
+        assert events[0].get("native_started") is not True
+        assert b"Traceback" not in stderr
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
 
 
 @pytest.mark.asyncio
@@ -53,7 +109,7 @@ async def test_mcp_http_checks_token_and_returns_only_declared_tools():
         result = await post(relay.token, "tools/list")
         body = json.loads(result.split(b"\r\n\r\n", 1)[1])
         assert body["result"]["tools"][0]["name"] == "t0"
-        assert len(body["result"]["tools"]) == 1
+        assert {tool["name"] for tool in body["result"]["tools"]} == {"t0", "tool_catalog", "tool_dispatch"}
         assert body["result"]["tools"][0]["description"] == "Bash"
 
 
