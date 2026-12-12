@@ -9,6 +9,7 @@ from pathlib import Path
 from seatmux import __version__
 from seatmux.adapters.registry import AGENTS, ALIASES
 from seatmux.models import RunResult
+from seatmux.protocol import capabilities
 
 _HINTS = {
     "invalid_arguments": "查看 seatmux schema 或对应子命令 --help；--home 必须放在子命令前。",
@@ -38,6 +39,10 @@ _HINTS = {
     "incomplete_output": "未收到官方成功终态；检查官方日志和工作区实际状态，不因已有部分回复就认定完成或自动重放。",
     "spawn_failed": "检查官方 CLI 路径、可执行权限和 --cwd；运行 doctor --agent AGENT。未能启动不等于账号额度耗尽。",
     "output_limit": "官方输出超过安全上限；缩小单次任务或输出范围，先检查已发生的副作用，不自动重放。",
+    "unsupported_protocol_version": "读取 seatmux schema 或 GET /v1/capabilities 协商协议版本；当前支持 v1，不静默降级重放任务。",
+    "slow_consumer": "及时消费会话事件；队列满后本次会话会停止并清理，检查副作用后再决定下一步。",
+    "command_queue_full": "本条工具结果尚未交付；等待已提交的结果被消费，不重复提交已交付的工具结果。",
+    "session_closed": "会话已终止；先检查终态与工作区，不能在已关闭的会话内继续或自动重放。",
 }
 
 
@@ -103,6 +108,7 @@ def build_schema(root):
         "schema_version": 1,
         "version": __version__,
         "scope": "静态调用契约；不探测安装、账号、额度或模型可用性。",
+        "integration": capabilities(),
         "workflow": ["schema", "gateway", "POST /v1/tasks or /v1/chat/completions"],
         "gateway": {
             "base_url": "http://127.0.0.1:8765/v1",

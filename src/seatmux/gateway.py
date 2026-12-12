@@ -20,6 +20,7 @@ from seatmux.defaults import DEFAULT_MODELS
 from seatmux.messages import execute_model
 from seatmux.models import RunRequest, SeatMuxError
 from seatmux.operations import protected_paths, run_request
+from seatmux.protocol import capabilities
 from seatmux.runtime import redact
 
 
@@ -183,6 +184,10 @@ async def stream_result(chat, ident, jobs, key, events, deadline):
 
 
 def mount_gateway(app, home, jobs, quota_pool):
+    @app.get("/v1/capabilities")
+    async def protocol_capabilities():
+        return capabilities()
+
     @app.post("/v1/tasks")
     async def task(request: Request):
         key = None

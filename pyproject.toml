@@ -23,6 +23,9 @@ Issues = "https://github.com/zhouguuyuan/SeatMux/issues"
 [project.scripts]
 seatmux = "seatmux.cli:main"
 
+[project.entry-points."orchestra.backends"]
+seatmux = "seatmux.orchestra_plugin:plugin"
+
 [dependency-groups]
 dev = ["pytest>=8,<10", "pytest-asyncio>=0.25,<2", "ruff>=0.12,<1", "playwright>=1.55,<2"]
 
@@ -33,7 +36,7 @@ exclude = ["**/__pycache__/**", "**/*.pyc"]
 packages = ["src/seatmux"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/seatmux", "tests", "docs", ".github", ".gitignore", "README.md", "CONTRIBUTING.md", "LICENSE", "pyproject.toml", "uv.lock", "seatmux.sh"]
+include = ["src/seatmux", "tests", "docs", "scripts", ".github", ".gitignore", "README.md", "CONTRIBUTING.md", "LICENSE", "pyproject.toml", "uv.lock", "seatmux.sh"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

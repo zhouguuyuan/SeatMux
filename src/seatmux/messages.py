@@ -24,6 +24,7 @@ from seatmux.adapters.agy_isolation import prepare_agy_launch
 from seatmux.adapters.registry import validate_account
 from seatmux.models import RunRequest, RunResult, SeatMuxError
 from seatmux.operations import protected_paths, reserve_request
+from seatmux.protocol import API_VERSION, validate_version
 from seatmux.runtime import official_command, terminate_process, validate_oauth_config
 
 MAX_MESSAGE = 8 * 1024 * 1024
@@ -277,8 +278,10 @@ class ModelTurn:
     tools: list
 
 
-async def execute_model(store, initial, reader, emit, *, single_turn=False, quota_pool=None):
-    """旧 NDJSON 保持工具轮；HTTP 单轮在真实工具请求处让出并回收，不保存粘滞会话。"""
+async def execute_model(store, initial, reader, emit, *, single_turn=False, quota_pool=None,
+                        receive_command=None, diagnostic_sink=None):
+    """共用模型执行器；进程内传对象，NDJSON 保持兼容，HTTP 单轮在工具请求处让出。"""
+    validate_version(initial)
     process = None
     connection = None
     stderr_task = None
@@ -333,11 +336,19 @@ async def execute_model(store, initial, reader, emit, *, single_turn=False, quot
                 session = await connection.new_session(cwd=workspace, mcp_servers=[server] if relay.tools else [])
                 model_config = await _configure_model(connection, session, request.model, account.agent)
                 emit({"type": "ready", "account": account.name, "model_config": model_config,
-                      "auth_method": "oauth-personal", "session_id": session.session_id})
+                      "auth_method": "oauth-personal", "session_id": session.session_id,
+                      "protocol_version": API_VERSION})
+
+                end_of_input = object()
+
+                async def next_command():
+                    if receive_command is not None:
+                        return await receive_command()
+                    line = await reader.readline()
+                    return json.loads(line) if line else end_of_input
 
                 async def inputs():
-                    while line := await reader.readline():
-                        command = json.loads(line)
+                    while (command := await next_command()) is not end_of_input:
                         if not isinstance(command, dict):
                             raise ValueError("消息须为JSON对象")
                         if command.get("type") == "cancel":
@@ -400,7 +411,10 @@ async def execute_model(store, initial, reader, emit, *, single_turn=False, quot
                         try:
                             diagnostic = await asyncio.wait_for(stderr_task, timeout=0.5)
                             if diagnostic and not single_turn:
-                                print(diagnostic, file=sys.stderr, flush=True)
+                                if diagnostic_sink is not None:
+                                    diagnostic_sink(diagnostic)
+                                else:
+                                    print(diagnostic, file=sys.stderr, flush=True)
                         except TimeoutError:
                             stderr_task.cancel()
                             await asyncio.gather(stderr_task, return_exceptions=True)
