@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import signal
 import time
 
 from seatmux.adapters.registry import validate_account
@@ -45,8 +46,35 @@ def native_command(
 
 def _failure(result: RunResult, code: str, message: str, status: str = "error") -> RunResult:
     result.status = status
+    result.response = redact(result.response)
     result.error = {"code": code, "message": redact(message)}
     return result
+
+
+def _error_detail(value) -> str:
+    """只提取官方错误字段，不将完整事件或工具输入当作诊断。"""
+    if isinstance(value, str):
+        return redact(value).strip()[-800:]
+    if isinstance(value, dict):
+        return _error_detail(value.get("message"))
+    if isinstance(value, list):
+        return "；".join(filter(None, (_error_detail(item) for item in value[-3:])))
+    return ""
+
+
+def _reported_failure(result: RunResult, message: str) -> RunResult:
+    if result.status == "cancelled" or result.native_exit_code == -signal.SIGINT:
+        return _failure(result, "cancelled", message, "cancelled")
+    if re.search(
+        r"authentication required|not logged in|please[^\n]*log.?in|unauthenticated",
+        message, re.I,
+    ):
+        return _failure(result, "auth_required", message)
+    if result.status == "permission_required" or re.search(
+        r"permission[^\n]*(?:denied|required)|approval[^\n]*required", message, re.I,
+    ):
+        return _failure(result, "permission_required", message, "permission_required")
+    return _failure(result, "native_error", message)
 
 
 def parse_native_output(agent: str, output: str, account: str, model: str | None) -> RunResult:
@@ -83,7 +111,8 @@ def parse_native_output(agent: str, output: str, account: str, model: str | None
                 completed = True
                 result.usage = event.get("usage")
             elif kind in ("turn.failed", "error"):
-                return _failure(result, "native_error", "Codex报告任务失败；请查看官方会话诊断")
+                detail = _error_detail(event.get("error")) or _error_detail(event.get("message"))
+                return _reported_failure(result, "Codex报告任务失败：" + (detail or "官方未提供错误说明"))
         if not completed:
             return _failure(
                 result, "incomplete_output", "没有收到Codex turn.completed，不判定任务完成"
@@ -104,10 +133,12 @@ def parse_native_output(agent: str, output: str, account: str, model: str | None
         return _failure(
             result, "permission_required", "官方CLI报告有工具权限未获批准", "permission_required"
         )
-    if envelope.get("is_error") or envelope.get("error"):
-        return _failure(result, "native_error", "官方CLI报告任务错误；没有自动重放")
-    if agent == "claude" and envelope.get("subtype", "success") != "success":
-        return _failure(result, "native_error", "官方CLI未返回成功终态；没有自动重放")
+    subtype = envelope.get("subtype", "success")
+    if envelope.get("is_error") or envelope.get("error") or (agent == "claude" and subtype != "success"):
+        detail = (_error_detail(envelope.get("error"))
+                  or _error_detail(envelope.get("errors")) or _error_detail(response))
+        reason = "官方CLI报告任务错误" if subtype == "success" else f"官方CLI未成功完成（{_error_detail(subtype)}）"
+        return _reported_failure(result, reason + "：" + (detail or "官方未提供错误说明；没有自动重放"))
     status = envelope.get("status")
     if status in ("WAITING", "RUNNING"):
         return _failure(
@@ -116,7 +147,8 @@ def parse_native_output(agent: str, output: str, account: str, model: str | None
     if status in ("CANCELED", "INTERRUPTED"):
         return _failure(result, "cancelled", "官方任务已取消", "cancelled")
     if status is not None and status != "SUCCESS":
-        return _failure(result, "native_error", "官方任务未成功完成")
+        detail = _error_detail(envelope.get("errors")) or _error_detail(response)
+        return _reported_failure(result, "官方任务未成功完成：" + (detail or "官方未提供错误说明"))
     known_final = (
         bool(finals)
         or status == "SUCCESS"
@@ -157,27 +189,31 @@ async def execute_native(
         umask=0o077 if isolated else -1,
         deadline=deadline,
     )
-    result = RunResult(agent=spec.name, account=account.name, model=request.model)
-    result.native_exit_code = process.returncode
-    result.duration_seconds = time.monotonic() - started
-    if process.status != "completed":
-        return _failure(
-            result, process.status, f"官方CLI执行未完成：{process.status}", process.status
-        )
-    if process.returncode != 0:
-        code = "native_error"
-        if re.search(
-            r"authentication required|not logged in|please.*log.?in|unauthenticated",
-            process.stderr,
-            re.I,
-        ):
-            code = "auth_required"
-        return _failure(
-            result, code, f"官方CLI退出码{process.returncode}；{redact(process.stderr[-800:])}"
-        )
     parsed = parse_native_output(spec.name, process.stdout, account.name, request.model)
     parsed.native_exit_code = process.returncode
-    parsed.duration_seconds = result.duration_seconds
+    parsed.duration_seconds = time.monotonic() - started
+    if process.status != "completed":
+        reason = {"timeout": "官方CLI执行超过任务时限，已回收自有进程",
+                  "output_limit": "官方CLI输出超过安全上限，已停止执行并回收自有进程"}
+        return _failure(parsed, process.status, reason.get(process.status,
+                        f"官方CLI执行未完成：{process.status}"), process.status)
+    if process.returncode != 0:
+        details = []
+        if parsed.error and parsed.error["code"] not in {"invalid_output", "incomplete_output"}:
+            details.append(parsed.error["message"])
+        if process.stderr.strip():
+            details.append(_error_detail(process.stderr))
+        elif parsed.error and parsed.error["code"] == "invalid_output" and process.stdout.strip():
+            details.append(_error_detail(process.stdout))
+        if process.returncode is not None and process.returncode < 0:
+            try:
+                stopped = f"官方CLI被信号 {signal.Signals(-process.returncode).name} 终止"
+            except ValueError:
+                stopped = f"官方CLI被信号 {-process.returncode} 终止"
+        else:
+            stopped = f"官方CLI执行失败（退出码 {process.returncode}）"
+        return _reported_failure(parsed, stopped + "：" +
+                                 ("；".join(details) or "未提供错误输出；请检查官方CLI日志和版本"))
     if re.search(
         r"permission[^\n]*(?:denied|required)|approval[^\n]*required", process.stderr, re.I
     ):

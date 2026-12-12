@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
@@ -13,26 +14,25 @@ def _copy_launcher(tmp_path, uv_exit_code=0):
     shutil.copy2(ROOT / "seatmux.sh", root / "seatmux.sh")
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
+    package = root / "src" / "seatmux"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (package / "__main__.py").write_text('print(\'{"source":"fake-seatmux"}\')\n')
     (fake_bin / "uv").write_text(
-        f"""#!/bin/sh
-project=
-while [ "$#" -gt 0 ]; do
-    if [ "$1" = "--project" ]; then
-        project=$2
-        shift 2
-    else
-        shift
-    fi
-done
-printf '%s\\n' 'uv stdout log'
-printf '%s\\n' 'uv stderr log' >&2
-mkdir -p "$project/.venv/bin"
-cat > "$project/.venv/bin/seatmux" <<'SEATMUX'
-#!/bin/sh
-printf '%s\\n' '{{"source":"fake-seatmux"}}'
-SEATMUX
-chmod 700 "$project/.venv/bin/seatmux"
-exit {uv_exit_code}
+        f"""#!{sys.executable}
+import sys, venv
+from pathlib import Path
+print('uv stdout log')
+print('uv stderr log', file=sys.stderr)
+if sys.argv[1] == 'python':
+    sys.exit(0)
+project = Path(sys.argv[sys.argv.index('--project') + 1])
+if {uv_exit_code} == 0:
+    target = project / '.venv'
+    venv.EnvBuilder(with_pip=False).create(target)
+    site = target / 'lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages'
+    (site / '_seatmux.pth').write_text(str(project / 'src') + '\\n')
+sys.exit({uv_exit_code})
 """
     )
     (fake_bin / "uv").chmod(0o700)

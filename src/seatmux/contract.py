@@ -32,6 +32,12 @@ _HINTS = {
     "auth_isolation_unavailable": "恢复受支持的账号隔离环境；不要回退宿主登录态或关闭隔离。",
     "permission_required": "本任务未授权该工具或原生代理未提供一次性允许选项；agy 完整任务可用 --allow-tool '*' 授权全部原生工具，也兼容精确名称。模型中继仍须调用方声明工具。不要自动重放已开始任务或跨目标绕过拒绝。",
     "timeout": "任务可能已经产生副作用；检查工作区和原始错误，不盲目自动重派。",
+    "auth_required": "所选账号需要官方登录；运行 seatmux accounts login ACCOUNT_ID，再用 seatmux accounts verify ACCOUNT_ID 核验；沿用相同 --home，不复制凭据或自动换号。",
+    "native_error": "优先查看 message 中的官方错误原因、退出码或终止信号；检查 CLI 版本和日志。任务可能已有副作用，不自动重放。",
+    "invalid_output": "官方 CLI 未输出约定的 JSON；用 doctor --agent AGENT 检查版本和安装路径，不把普通文本或空结果冒充成功。",
+    "incomplete_output": "未收到官方成功终态；检查官方日志和工作区实际状态，不因已有部分回复就认定完成或自动重放。",
+    "spawn_failed": "检查官方 CLI 路径、可执行权限和 --cwd；运行 doctor --agent AGENT。未能启动不等于账号额度耗尽。",
+    "output_limit": "官方输出超过安全上限；缩小单次任务或输出范围，先检查已发生的副作用，不自动重放。",
 }
 
 

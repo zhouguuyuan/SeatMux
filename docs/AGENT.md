@@ -11,6 +11,8 @@ seatmux schema                    # 可选：只读契约，不联网或创建�
 
 已有 `seatmux start` / `ui` 使用同一服务，也提供下述接口，不要重复占用端口。独立状态用 `seatmux --home STATE_DIR gateway`；所有入口共享该状态，不改全局客户端 base_url 或登录态。
 
+源码入口 `./seatmux.sh` 通过本 checkout 的虚拟环境 Python 启动，不再依赖入口脚本里写死的旧解释器路径。首次运行、显式 `install` 或发现环境失效时才执行 `uv sync`；搬迁后会重新同步可编辑安装。正常命令不要求安装 uv，`--help` 可离线查看。同步失败保留真实退出码并说明 Python、网络/代理或权限检查方向；同步后仍不可用则提示手动重建 `.venv`，不自动删除环境，也不重放业务任务。回归：`.venv/bin/python -m pytest -q tests/test_launcher.py`。
+
 | 目的 | 一次请求 | 工具由谁执行 |
 | --- | --- | --- |
 | 完整子任务 | `POST /v1/tasks` | 选定的官方 harness 在指定项目中执行 |
@@ -103,9 +105,12 @@ else:
 ## 4. 失败与诊断
 
 - 根据 HTTP 状态与 `error.code/message`（可选 `hint`）判断：输入400、队列/账号忙429、资源或认证不可用503、总超时504、执行失败502。流开始后的错误为 SSE error，不追加伪成功 `[DONE]`。
+- 原生 CC/Codex 失败优先返回官方 JSON 中的 `error.message` / `errors` / 错误结果，合并有用的 stderr，而不是只返回 `exit code xxx`。原生退出码、会话 ID 与已收到的 usage 保留；信号终止显示如 `SIGTERM` 的名称。诊断文本有长度上限并脱敏，不回显完整事件或工具参数；常见错误附带 `hint`。权限拒绝、登录失效、取消、超时和输出超限分别处理，非零退出不因已有回复而冒充成功。
 - 超时、断开、错误可能已有副作用，先检查工作区，不盲目重派。断开和关闭服务会取消自有请求并等待回收；不会取消其他任务。
 - 需要诊断时才用 `accounts list`、`doctor --json`、`quota show`；未知、过期、刷新失败或忙碌不等于额度耗尽。缺账号时由用户 `accounts add` / `accounts login` 完成官方认证，不传 token/code 到业务接口。
 - 结果中未知 usage/served model 保持未知，不从请求模型或账号配置推断。prompt/response 不入数据库，调用方自行保存所需结果。
 - 原有 `run` CLI（stdout 一个 JSON）与高级 `model-session` NDJSON 协议保留；后者供旧网关使用，不是新模型 HTTP 调用的前置步骤。
+
+原生诊断实现参考 [cloud-init 的 ProcessExecutionError](https://github.com/canonical/cloud-init/blob/main/cloudinit/subp.py) 对退出码、stdout/stderr 与原因分开保留的做法；沿用现有标准库进程监督，不引入新的执行框架。回归入口：`.venv/bin/python -m pytest -q tests/test_native_diagnostics.py tests/test_native.py tests/test_agent_cli.py`。
 
 仅 loopback；同机进程可访问，不是本机进程间安全隔离。不要反代公网，不启用跨域或把凭据传给此接口。

@@ -37,6 +37,8 @@ jobs:
         run: uv run --no-sync pytest -q tests/test_service.py tests/test_launcher.py tests/test_cli.py
       - name: State and history
         run: uv run --no-sync pytest -q tests/test_history.py tests/test_store.py tests/test_dynamic_accounts.py
+      - name: Native failure diagnostics and agent CLI contract
+        run: uv run --no-sync pytest -q tests/test_native_diagnostics.py tests/test_agent_cli.py tests/test_agent_launcher.py
       - name: Process lifecycle and native execution
         run: uv run --no-sync pytest -q tests/test_lifecycle.py tests/test_native.py tests/test_selector.py
       - name: Isolation and ACP
