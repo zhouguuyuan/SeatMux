@@ -30,6 +30,10 @@ agy 使用真实官方额度刷新过期数据并原子选号；CC/Codex 不虚�
 
 成功是 HTTP 200 且 `status=success`；返回 `response/usage/account/native_exit_code/protocol/stop_reason/process_cleanup` 等真实 `RunResult` 字段。不是 job 外壳。ACP 的受控 `terminated/-15` 可以是成功，不能把任意负退出或仅正文非空当成功。
 
+**原生工具整任务授权**：调用方已授权 agy 完成完整任务时，HTTP 传 `"allowed_tools":["*"]`，或 CLI 用 `seatmux run --agent agy --model MODEL --cwd PROJECT --allow-tool '*'`。这覆盖 agy 上报的原生工具，不再逐个补 `read_file/edit_file/run_command` 名称，也无需随厂商工具升级维护白名单。SeatMux 只选择该次 ACP 请求实际提供的 `allow_once`，不接受永久许可、不写全局设置；官方拒绝、OAuth/账号隔离、任务范围及启动后不重放规则不变。省略授权保持交互/拒绝的兼容默认行为，精确名称仍可用于主动收窄单次任务。本策略只针对完整 agy 任务，不放宽下一节的模型 MCP 中继或 CC/Codex 权限。
+
+依据：[官方 ACP 权限说明](https://antigravity.google/docs/ide/extensions/acp/) 与 [原生权限优先级](https://antigravity.google/docs/permissions.md)。这里复用原生一次性选项，不使用 `--dangerously-skip-permissions` 绕过厂商策略。回归：`.venv/bin/python -m pytest -q tests/test_native_tool_policy.py tests/test_bugfixes.py tests/test_messages_bridge.py`。
+
 ## 3. 模型接口：标准文本或函数工具轮
 
 ```bash

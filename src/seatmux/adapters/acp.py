@@ -59,7 +59,9 @@ class _Client:
 
         selected = None
         name = getattr(tool_call, "name", None)
-        if name is not None and name in self.allowed_tools:
+        # '*' 表示调用方已授权本任务的原生工具，不维护另一份 agy 工具白名单。
+        # 仍只消费代理实际提供的 allow_once；原生拒绝和隔离限制不变。
+        if "*" in self.allowed_tools or (name is not None and name in self.allowed_tools):
             selected = next((o.option_id for o in options if o.kind == "allow_once"), None)
         elif self.permission_handler is not None:
             selected = await self.permission_handler(session_id, tool_call, options)

@@ -160,7 +160,7 @@ def parser():
     run.add_argument("--cwd", type=Path, default=Path.cwd(), help="项目工作目录，默认调用方当前目录")
     run.add_argument("--timeout", type=float, default=300, help="总时限（秒），包含选号/认证/执行，默认 300")
     run.add_argument("--allow-tool", action="append", default=[], metavar="NAME",
-                     help="仅 agy ACP：显式授权本次任务使用指定工具，可重复；不支持通配符")
+                     help="仅 agy ACP：授权本任务工具，可重复；'*' 允许全部原生工具，保留原生拒绝与隔离")
     run.add_argument("--json", action="store_true", help="兼容开关；省略时同样输出单行 JSON")
     return root
 

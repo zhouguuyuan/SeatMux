@@ -30,7 +30,7 @@ _HINTS = {
     "auth_mode_forbidden": "只允许官方个人订阅 OAuth；不要改用 API key、付费回退或粘贴凭据。",
     "oauth_config_conflict": "请用户修正独立 profile 的认证配置并重新核验；不要注入 token 或绕过检查。",
     "auth_isolation_unavailable": "恢复受支持的账号隔离环境；不要回退宿主登录态或关闭隔离。",
-    "permission_required": "工具权限尚未授权；Web 工作台可逐次批准，agy CLI 可由用户明确设置 --allow-tool 精确工具名（见 error.tool）。不要自动重放已开始任务，或换账号、模型、通道绕过拒绝。",
+    "permission_required": "本任务未授权该工具或原生代理未提供一次性允许选项；agy 完整任务可用 --allow-tool '*' 授权全部原生工具，也兼容精确名称。模型中继仍须调用方声明工具。不要自动重放已开始任务或跨目标绕过拒绝。",
     "timeout": "任务可能已经产生副作用；检查工作区和原始错误，不盲目自动重派。",
 }
 
@@ -104,7 +104,7 @@ def build_schema(root):
                       "optional": ["agent", "model", "timeout", "allowed_tools"],
                       "result": "一次请求等待 RunResult 终态；内部处理账号、配额和租约，不需轮询",
                       "agents": list(AGENTS),
-                      "permissions": "agy 可选 allowed_tools 精确工具名列表，仅授权本次任务；默认不放行原生工具，不支持通配符。",
+                      "permissions": "agy 可选 allowed_tools：精确名称或 ['*']（本任务全部原生工具）；只选择原生 allow_once，不改永久权限，默认未授权时仍拒绝。任何原生拒绝或隔离限制保持有效。",
                       "example": {"prompt": "分析项目结构，不修改文件", "cwd": "/path/to/project"}},
             "chat": {"path": "/v1/chat/completions", "required": ["model", "messages"],
                      "model": "agy/官方模型ID", "backend": "antigravity",
