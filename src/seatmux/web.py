@@ -736,7 +736,7 @@ def create_app(home, *, port: int):
                                   for q in snapshots]}
 
         return {"job": jobs.start(
-            "quota", operation, dedupe=(spec.name, data.group, data.account),
+            "quota", operation, dedupe=(spec.name, data.group, data.account, data.only_stale),
             agent=spec.name, account=data.account, group=data.group, progress=progress,
         )}
 

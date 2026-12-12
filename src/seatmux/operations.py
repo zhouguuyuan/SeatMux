@@ -153,7 +153,11 @@ class QuotaPool(SharedChecks):
                         return {item: replace(snapshot, group=item) for item in ("gemini", "3p")}
                 except Exception:
                     snapshot = QuotaSnapshot(account.name, group, error="quota_probe_failed")
-                observed.setdefault(group, snapshot)
+                if not observed and spec.name == "antigravity" and snapshot.error:
+                    for item in ("gemini", "3p"):
+                        observed[item] = replace(snapshot, group=item)
+                else:
+                    observed.setdefault(group, snapshot)
                 results = {}
                 for item, value in observed.items():
                     value = replace(value, checked_at=started, observed_at=min(value.observed_at, started))

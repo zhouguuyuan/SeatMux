@@ -125,7 +125,7 @@ async def _configure_model(connection, session, model: str, agent: str):
             raise _ModelUnsupported("ACP未声明请求模型的medium思考级别") from None
         await connection.set_config_option(base.id, session.session_id, "gemini-4-hydrogen")
         ack = await connection.set_config_option(thought.id, session.session_id, "medium")
-        actual = {o.id: o.current_value for o in ack.config_options}
+        actual = {o.id: o.current_value for o in (getattr(ack, "config_options", None) or [])}
         expected = {base.id: "gemini-4-hydrogen", thought.id: "medium"}
         if any(actual.get(key) != value for key, value in expected.items()):
             raise _ModelUnsupported("ACP未确认请求的模型与medium思考级别")

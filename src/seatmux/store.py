@@ -279,12 +279,15 @@ class Store:
                 return False
             previous = self.verification(name)
             # 登录失效标记或更新的检查，不能被较早开始的探测覆盖。
-            if previous and previous["checked_at"] > data["checked_at"]:
-                return
+            prev_at = previous.get("checked_at") if previous else None
+            new_at = data.get("checked_at")
+            if prev_at is not None and (new_at is None or prev_at > new_at):
+                return False
             db.execute(
                 "INSERT OR REPLACE INTO verifications VALUES(?,?)",
                 (name, json.dumps(data, allow_nan=False)),
             )
+            return True
 
     def last_success(self, agent: str):
         row = self.db.execute(
