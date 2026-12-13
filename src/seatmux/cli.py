@@ -59,6 +59,7 @@ def _parallel_limit(value):
 
 
 def parser():
+    from seatmux import deploy
     from seatmux.service import configure_parser
 
     root = Parser(
@@ -76,6 +77,7 @@ def parser():
     )
     sub = root.add_subparsers(dest="command", required=True)
     configure_parser(sub)
+    deploy.configure_parser(sub)
     settings = sub.add_parser("settings", help="读取或设置服务共用的并发和周期检查配置")
     for key in ("task_parallelism", "task_queue_limit", "check_parallelism", "check_queue_limit"):
         settings.add_argument("--" + key.replace("_", "-"), type=int)
@@ -94,6 +96,9 @@ def parser():
     doctor = sub.add_parser("doctor", help="检查本机官方 CLI 安装与版本，不运行生成任务")
     doctor.add_argument("--agent")
     doctor.add_argument("--json", action="store_true")
+    doctor.add_argument("--deploy", action="store_true",
+                        help="检查服务/端口/代理/linger/版本，失败项附修复命令")
+    doctor.add_argument("--unit", default=argparse.SUPPRESS)
     gateway = sub.add_parser("gateway", help="启动同一个本机网关；一次任务/模型调用，无需打开浏览器")
     gateway.add_argument("--port", type=int, default=8765, help="loopback 端口；0自动选择空闲端口")
     ui = sub.add_parser("ui", help="打开仅本机访问的动态账号管理界面")
@@ -348,6 +353,14 @@ def main(argv=None):
             return 0
         if args.command in service.COMMANDS:
             return service.handle(args)
+        from seatmux import deploy
+
+        if args.command in deploy.COMMANDS:
+            return deploy.handle(args)
+        if args.command == "doctor" and args.deploy:
+            rows = deploy.checks(service._service_config(args))
+            emit(rows)
+            return 1 if any(row["status"] == "fail" for row in rows) else 0
         if args.command == "agents":
             emit(
                 [

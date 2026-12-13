@@ -42,8 +42,10 @@ def _config_root() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))).expanduser()
 
 
-def config_path() -> Path:
-    return _config_root() / "seatmux" / "service.json"
+def config_path(unit: str = DEFAULT_UNIT) -> Path:
+    """One secret-free config per unit, so several instances never share state."""
+    name = "service.json" if unit == DEFAULT_UNIT else f"service-{_validate_unit(unit)[:-8]}.json"
+    return _config_root() / "seatmux" / name
 
 
 def unit_path(unit: str = DEFAULT_UNIT) -> Path:
@@ -66,8 +68,8 @@ def _normal_home(value: str | Path) -> str:
     return str(Path(value).expanduser().resolve())
 
 
-def _read_config() -> dict[str, object]:
-    path = config_path()
+def _read_config(unit: str = DEFAULT_UNIT) -> dict[str, object]:
+    path = config_path(unit)
     if not path.exists():
         return {}
     try:
@@ -76,7 +78,7 @@ def _read_config() -> dict[str, object]:
         raise ServiceFailure("invalid_service_config", f"无法读取服务配置：{exc}") from exc
     if not isinstance(data, dict):
         raise ServiceFailure("invalid_service_config", "服务配置必须是JSON对象")
-    unit = _validate_unit(str(data.get("unit", DEFAULT_UNIT)))
+    unit = _validate_unit(str(data.get("unit", unit)))
     home = data.get("home")
     port = data.get("port", 8765)
     if home is not None and not isinstance(home, str):
@@ -86,7 +88,7 @@ def _read_config() -> dict[str, object]:
 
 
 def _write_config(data: dict[str, object]) -> None:
-    path = config_path()
+    path = config_path(_validate_unit(data.get("unit", DEFAULT_UNIT)))
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     os.chmod(path.parent, 0o700)
     payload = {
@@ -114,14 +116,15 @@ def _write_config(data: dict[str, object]) -> None:
 
 
 def _service_config(args) -> dict[str, object]:
-    existing = _read_config()
+    requested = _validate_unit(getattr(args, "unit", None) or DEFAULT_UNIT)
+    existing = _read_config(requested)
     home_arg = getattr(args, "home", None)
     port_arg = getattr(args, "port", None)
     home = _normal_home(home_arg) if home_arg is not None else existing.get("home")
     if home is None:
         home = _normal_home(default_home())
     port = port_arg if port_arg is not None else existing.get("port", 8765)
-    unit = _validate_unit(str(existing.get("unit", DEFAULT_UNIT)))
+    unit = _validate_unit(str(existing.get("unit", requested)))
     return {"home": home, "port": _validate_port(port), "unit": unit}
 
 
@@ -399,6 +402,16 @@ def _status(config: dict[str, object]) -> dict[str, object]:
     }
     if not state_ok:
         row["state_home_error"] = "状态目录不存在或不可读写"
+    from seatmux import deploy
+
+    row["install_method"] = deploy.install_method()
+    row["installed_version"] = deploy.installed_version()
+    row["unit_proxy"] = deploy.unit_environment(str(config["unit"]))
+    if row["active"]:
+        try:
+            row["running_version"] = _health(int(config["port"]), row["main_pid"])["version"]
+        except ServiceFailure:
+            row["running_version"] = None
     loginctl = _which("loginctl")
     if loginctl:
         result = _run(
@@ -428,12 +441,18 @@ def _ensure_adopt_arguments(args) -> None:
 def _start(args, *, restart: bool = False) -> int:
     _ensure_adopt_arguments(args)
     config = _service_config(args)
+    from seatmux.deploy import service_configs
+    for other in service_configs():
+        if other.get('unit') != config['unit'] and (
+            _normal_home(str(other['home'])) == config['home'] or other.get('port') == config['port']
+        ):
+            raise ServiceFailure('instance_conflict', '其他实例已登记相同端口或状态目录；使用不同 --home 和 --port', 2)
     _systemd_required()
     path = unit_path(str(config["unit"]))
     was_active = False
     if path.exists() and _owns_unit(path):
         was_active = _show(config).get("ActiveState") == "active"
-    existing = _read_config()
+    existing = _read_config(str(config["unit"]))
     if was_active and not restart:
         old_home = existing.get("home")
         old_port = existing.get("port")
@@ -600,10 +619,22 @@ def _update(args) -> int:
             return dirty.returncode
         if dirty.stdout.strip():
             raise ServiceFailure("source_dirty", "源码工作树有未提交修改；请先提交或清理后再更新", 2)
+        head = _run([git, "-C", str(root), "rev-parse", "HEAD"])
+        from seatmux import deploy
+
+        before = deploy.installed_version()
+        if head.returncode:
+            _print_result(head)
+            return head.returncode
         pulled = _run([git, "-C", str(root), "pull", "--ff-only"])
         _print_result(pulled)
         if pulled.returncode:
             return pulled.returncode
+        after = _run([git, '-C', str(root), 'rev-parse', 'HEAD'])
+        if after.returncode:
+            return after.returncode
+        if after.stdout.strip() != head.stdout.strip():
+            deploy.record_update(head.stdout.strip(), before)
         synced = _run(
             [
                 uv,
@@ -625,10 +656,16 @@ def _update(args) -> int:
         uv = _which("uv")
         if not uv:
             raise ServiceFailure("update_tools_missing", "uv不可用；无法更新uv工具安装", 69)
+        from seatmux import deploy
+
+        before = deploy.installed_version()
         result = _run([uv, "tool", "upgrade", "seatmux"])
         _print_result(result)
         if result.returncode:
             return result.returncode
+        if deploy.installed_version() != before:
+            deploy.record_update(None, before)
+    print(f"版本：{before} → {deploy.installed_version()}；回滚：seatmux rollback")
     print("更新完成；不会自动重启服务，请明确运行 seatmux restart。")
     return 0
 
@@ -645,6 +682,9 @@ def _status_command(args) -> int:
         print(f"linger: {row['linger'] if row['linger'] is not None else 'unknown'}")
         print(f"url: {row['url']}")
         print(f"state_home: {row['state_home']} ({'ok' if row['state_home_ok'] else 'fault'})")
+        print(f"version: installed={row['installed_version']} running={row.get('running_version', '-')}"
+              f" ({row['install_method']})")
+        print(f"unit_proxy: {', '.join(row['unit_proxy'] or {}) or 'none'}")
         if row["main_pid"]:
             print(f"main_pid: {row['main_pid']}")
     return 0 if row["active"] else 3
@@ -664,6 +704,7 @@ def configure_parser(subparsers) -> None:
     ):
         parser = subparsers.add_parser(name, help=help_text)
         parser.add_argument("--home", type=Path, default=argparse.SUPPRESS)
+        parser.add_argument("--unit", default=argparse.SUPPRESS, help="多实例：自有unit名，默认seatmux-local.service")
         if name in {"start", "restart"}:
             parser.add_argument("--port", type=int, default=None)
             parser.add_argument("--no-open", action="store_true")
@@ -675,6 +716,7 @@ def configure_parser(subparsers) -> None:
     autostart = subparsers.add_parser("autostart", help="管理systemd用户登录自启")
     autostart.add_argument("autostart_action", choices=("enable", "disable", "status"))
     autostart.add_argument("--home", type=Path, default=argparse.SUPPRESS)
+    autostart.add_argument("--unit", default=argparse.SUPPRESS)
     autostart.add_argument("--linger", action="store_true", help="enable时请求loginctl enable-linger")
 
 

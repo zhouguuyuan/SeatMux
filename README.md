@@ -10,7 +10,7 @@
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
 
-[Agent 接入](docs/AGENT.md) · [快速开始](#快速开始) · [界面预览](#界面预览) · [支持范围](#支持范围) · [命令行](#命令行无头执行) · [安全机制](#安全机制)
+[部署与维护](docs/deployment.md) · [Agent 接入](docs/AGENT.md) · [快速开始](#快速开始) · [界面预览](#界面预览) · [支持范围](#支持范围) · [命令行](#命令行无头执行) · [安全机制](#安全机制)
 
 </div>
 

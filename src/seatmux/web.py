@@ -577,9 +577,12 @@ def create_app(home, *, port: int):
     @app.get("/api/system")
     async def system():
         # 仅允许列表内元数据；不输出home、环境值、认证文件或管理令牌。
+        from seatmux.deploy import runtime_info
+
         return {
             "version": __version__,
             "listen": expected_origin,
+            "deployment": await asyncio.to_thread(runtime_info, home, port),
             "security": {
                 "loopback_only": True,
                 "official_cli_auth": True,
