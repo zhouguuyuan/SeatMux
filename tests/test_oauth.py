@@ -84,7 +84,7 @@ def test_provider_selectors_cannot_leak_from_parent(name):
     assert env.get(name) != 'synthetic'
     assert env['CLAUDE_CONFIG_DIR'] == '/isolated/profile'
     assert env['HTTPS_PROXY'] == 'http://proxy'
-    with pytest.raises(SeatMuxError, match='allow'):
+    with pytest.raises(SeatMuxError, match='does not accept authentication environment overrides'):
         build_environment(get_agent('claude'), replace(account, allowed_env=(name,)), {name:'synthetic'})
 
 
