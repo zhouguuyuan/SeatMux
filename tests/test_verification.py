@@ -82,7 +82,7 @@ def test_cli_verify_uses_same_persisted_summary(tmp_path):
 def test_registry_and_snapshot_expiry():
     assert set(AGENTS) == {"antigravity", "claude", "codex"}
     assert get_agent("cc") is get_agent("claude-code")
-    with pytest.raises(SeatMuxError, match="only supports"):
+    with pytest.raises(SeatMuxError, match="only agy, cc, and codex are supported"):
         get_agent("deepseek")
     assert not public_verification()["fresh"]
     assert not public_verification(snapshot("authenticated", checked_at=time.time() - 301))["fresh"]
