@@ -1,6 +1,6 @@
-"""真实浏览器验收：SEATMUX_BROWSER=/path/to/chromium pytest -q tests/test_browser.py。
+"""Real-browser acceptance: SEATMUX_BROWSER=/path/to/chromium pytest -q tests/test_browser.py.
 
-只使用全新临时状态、浏览器profile和自建fake，不登录或调用真实厂商模型。
+Uses fresh temporary state, browser profiles, and synthetic CLIs; no real provider sign-in or generation.
 """
 
 import asyncio
@@ -16,7 +16,7 @@ from seatmux.models import Account, QuotaSnapshot, QuotaWindow, RunResult
 from seatmux.store import Store
 
 pytestmark = pytest.mark.skipif(
-    not os.environ.get("SEATMUX_BROWSER"), reason="需显式指定已有Chromium；不自动下载浏览器"
+    not os.environ.get("SEATMUX_BROWSER"), reason="Explicitly provide existing Chromium; no automatic browser download"
 )
 
 
@@ -27,7 +27,7 @@ async def test_cpa_navigation_accounts_and_native_tasks(tmp_path):
     home = tmp_path / "state"
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    # 登录页面仅解析自建 stub，不启动真实客户端、桌面终端或浏览器认证。
+    # Sign-in discovery uses only synthetic stubs, not real clients, desktop terminals, or provider authentication.
     binaries = tmp_path / "bin"
     binaries.mkdir()
     for name in ("qwen", "dsh"):
@@ -97,7 +97,7 @@ with HTTPServer(('127.0.0.1', 0), Callback) as server:
                 executable_path=os.environ["SEATMUX_BROWSER"],
                 headless=True,
             )
-            page = await browser.new_page(viewport={"width": 1440, "height": 1050}, locale="zh-CN")
+            page = await browser.new_page(viewport={"width": 1440, "height": 1050}, locale="en-US")
             page.on("pageerror", lambda error: errors.append(str(error)))
             from html import escape
             from urllib.parse import parse_qs, urlencode, urlsplit
@@ -107,8 +107,8 @@ with HTTPServer(('127.0.0.1', 0), Callback) as server:
                 callback = query['redirect_uri'][0] + '?' + urlencode({
                     'state': query['state'][0], 'code': 'synthetic-code'})
                 await route.fulfill(content_type='text/html', body=(
-                    '<title>合成授权测试</title><p>仅合成数据，不连接真实厂商</p>'
-                    f'<a id="consent" href="{escape(callback, quote=True)}">同意测试授权</a>'))
+                    '<title>Synthetic authorization test</title><p>Synthetic data only; no real provider connection</p>'
+                    f'<a id="consent" href="{escape(callback, quote=True)}">Approve synthetic authorization</a>'))
 
             await page.context.route('https://auth.openai.com/**', synthetic_consent)
             dropped_logins = []
@@ -148,12 +148,12 @@ with HTTPServer(('127.0.0.1', 0), Callback) as server:
             await expect(page.locator('#view-system')).to_be_visible()
             await navigate('accounts')
 
-            # 一次连接自动创建独立账号、打开授权页、接收回调并核验，无命令或粘码。
+            # One connection creates an isolated account, opens authorization, receives the callback, and verifies without commands or pasted codes.
             for index in range(1, 7):
                 await page.locator('#open-add').click()
                 await page.locator('#account-agent').select_option('codex')
                 await expect(page.locator('#account-mode')).to_have_value('managed')
-                await page.locator('#account-label').fill(f'界面账号 {index}')
+                await page.locator('#account-label').fill(f'UI account {index}')
                 async with page.context.expect_page() as popup_event:
                     await page.locator('#create-account').click()
                 popup = await popup_event.value
@@ -164,11 +164,14 @@ with HTTPServer(('127.0.0.1', 0), Callback) as server:
                     response = await page.request.get(recovery_reads[0])
                     assert (await response.json())['session']['id'] == dropped_logins[0]
                 await popup.locator('#consent').click()
-                await expect(page.locator('#login-status')).to_contain_text('已连接', timeout=10000)
+                await expect(page.locator('#login-status')).to_contain_text('Connected', timeout=10000)
                 await expect(page.locator('#login-advanced')).not_to_have_attribute('open', '')
                 await expect(page.locator('#command-hint')).not_to_be_visible()
                 if index == 1:
-                    await page.screenshot(path=str(tmp_path / 'connected-synthetic.png'), full_page=True)
+                    screenshots = Path(os.environ.get('SEATMUX_SCREENSHOTS', str(tmp_path)))
+                    screenshots.mkdir(parents=True, exist_ok=True)
+                    for name in ('connected-synthetic.png', 'ux-connected.png', 'login-dark.png'):
+                        await page.screenshot(path=str(screenshots / name), full_page=True)
                 await page.locator('#command-dialog .close-button').click()
             store = Store(home)
             try:
@@ -179,26 +182,26 @@ with HTTPServer(('127.0.0.1', 0), Callback) as server:
             finally:
                 store.close()
 
-            # 再次连接的取消与弹窗受阻恢复入口。
+            # Reconnect cancellation and recovery after a blocked popup.
             async with page.context.expect_page() as popup_event:
                 await page.locator('#view-accounts .login-action').first.click()
             popup = await popup_event.value
             await popup.wait_for_url('https://auth.openai.com/**')
             await page.locator('#login-cancel').click()
-            await expect(page.locator('#login-status')).to_contain_text('已取消')
+            await expect(page.locator('#login-status')).to_contain_text('Connection cancelled')
             if not popup.is_closed():
                 await popup.close()
             await page.locator('#command-dialog .close-button').click()
             await page.evaluate('window.__testOpen = window.open; window.open = () => null')
             await page.locator('#view-accounts .login-action').first.click()
             await expect(page.locator('#auth-link')).to_be_visible()
-            await expect(page.locator('#login-status')).to_contain_text('阻止')
+            await expect(page.locator('#login-status')).to_contain_text('blocked')
             async with page.context.expect_page() as fallback_event:
                 await page.locator('#auth-link').click()
             fallback = await fallback_event.value
             await fallback.wait_for_url('https://auth.openai.com/**')
             await page.locator('#login-cancel').click()
-            await expect(page.locator('#login-status')).to_contain_text('已取消')
+            await expect(page.locator('#login-status')).to_contain_text('Connection cancelled')
             await fallback.close()
             await page.locator('#command-dialog .close-button').click()
             await page.evaluate('window.open = window.__testOpen; delete window.__testOpen')
@@ -209,7 +212,7 @@ with HTTPServer(('127.0.0.1', 0), Callback) as server:
                 store.close()
 
             await navigate("accounts")
-            await page.locator("#account-search").fill("界面账号 6")
+            await page.locator("#account-search").fill("UI account 6")
             await expect(page.locator("#view-accounts .account-card")).to_have_count(1)
             await page.locator("#view-accounts .rename-action").click()
             await page.locator("#detail-label").fill("<img src=x onerror=window.__xss=1>")
@@ -220,7 +223,7 @@ with HTTPServer(('127.0.0.1', 0), Callback) as server:
             assert await page.locator("#view-accounts .account-card img").count() == 0
             assert await page.evaluate("window.__xss === undefined")
             await page.locator("#view-accounts .rename-action").click()
-            await page.locator("#detail-label").fill("界面账号 6")
+            await page.locator("#detail-label").fill("UI account 6")
             await page.locator("#detail-save").click()
             await expect(page.locator("#account-detail-dialog")).not_to_be_visible()
             await page.locator("#account-search").fill("")
@@ -246,17 +249,17 @@ with HTTPServer(('127.0.0.1', 0), Callback) as server:
             await page.locator("#account-dialog .close-button").click()
 
             await navigate("run")
-            await page.locator("#run-prompt").fill("只存在内存的草稿")
+            await page.locator("#run-prompt").fill("Memory-only draft")
             if not await page.locator('#run-advanced').evaluate('node => node.open'):
                 await page.locator('#run-advanced summary').click()
             await page.locator("#run-cwd").fill(str(workspace))
             await navigate("quota")
             await navigate("run")
-            await expect(page.locator("#run-prompt")).to_have_value("只存在内存的草稿")
-            assert "只存在内存的草稿" not in await page.evaluate("JSON.stringify(localStorage)")
-            assert "只存在内存的草稿" not in await page.evaluate("JSON.stringify(sessionStorage)")
+            await expect(page.locator("#run-prompt")).to_have_value("Memory-only draft")
+            assert "Memory-only draft" not in await page.evaluate("JSON.stringify(localStorage)")
+            assert "Memory-only draft" not in await page.evaluate("JSON.stringify(sessionStorage)")
 
-            # 模拟官方CLI仅作用于临时数据库，浏览器不能提交任意binary。
+            # The synthetic official CLI uses only the temporary database; browsers cannot submit arbitrary binaries.
             binary = tmp_path / "synthetic-agy"
             binary.write_text(
                 "#!/usr/bin/python3\n"
@@ -286,7 +289,7 @@ for line in sys.stdin:
         if prompt=='SLOW':
             Path('native-pid').write_text(str(os.getpid()))
             time.sleep(30)
-        print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'fixture','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'浏览器夹具：'+prompt}}}}),flush=True)
+        print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'fixture','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'Browser fixture: '+prompt}}}}),flush=True)
         value={'stopReason':'end_turn'}
     reply(ident,value)
 """
@@ -296,7 +299,7 @@ for line in sys.stdin:
             try:
                 from seatmux.adapters.agy_isolation import validate_profile
                 account = Account('fixture','antigravity',profile=str(home / 'profiles' / 'fixture'),
-                                  executable=str(binary),label='合成测试 CLI')
+                                  executable=str(binary),label='Synthetic test CLI')
                 store.add_account(account)
                 profile = validate_profile(account,home,create=True)
                 token = profile / '.gemini' / 'antigravity-cli' / 'antigravity-oauth-token'
@@ -310,7 +313,7 @@ for line in sys.stdin:
                         observed_at=time.time() - 3600,
                     )
                 )
-                # 历史生成走原release，正文绝不落盘。
+                # History generation uses the original release path; bodies must never persist.
                 store.release(
                     "synthetic-history",
                     RunResult(
@@ -323,7 +326,7 @@ for line in sys.stdin:
                 )
             finally:
                 store.close()
-            # 合成凭据不能走生产 HTTP；额度由 fake CLI 提供，仍验证服务端周期刷新。
+            # Synthetic credentials must not use production HTTP; the fake CLI supplies quota while testing periodic server refresh.
             response = await page.request.patch(url + 'api/settings', data={"health_interval": 1, "quota_transport": "cli"})
             assert response.status == 200
             await page.reload()
@@ -337,7 +340,7 @@ for line in sys.stdin:
             await page.locator("#account-prev").click()
             await navigate("quota")
             quota_card = page.locator('#view-quota [data-account="fixture"]')
-            # 无需手动点击，过期额度在打开页面后自动更新。
+            # Expired quota updates after the page opens, without a manual click.
             await expect(quota_card).to_contain_text("42%", timeout=10000)
             await expect(quota_card).to_contain_text("0%")
 
@@ -348,7 +351,7 @@ for line in sys.stdin:
             if not await page.locator('#run-advanced').evaluate('node => node.open'):
                 await page.locator('#run-advanced summary').click()
             await page.locator("#run-cwd").fill(str(workspace))
-            prompt = '  HELLO\n' + '长文本合成验收' * 180 + '\n<img src=x onerror=window.__reply_xss=1>'
+            prompt = '  HELLO\n' + 'Long synthetic acceptance text' * 180 + '\n<img src=x onerror=window.__reply_xss=1>'
             await page.locator('#run-prompt').fill(prompt)
             await page.locator('#run-prompt').press('End')
             await page.locator('#run-prompt').press('Enter')
@@ -359,23 +362,23 @@ for line in sys.stdin:
             assert (await submitted.value).request.post_data_json['prompt'] == prompt
             await expect(page.locator('#job-list .job-card')).to_have_count(1)
             latest = page.locator('#job-list .job-card').first
-            await expect(latest.locator('.job-result')).to_have_text('已完成', timeout=10000)
-            await expect(page.locator('#run-result-body')).to_have_text('浏览器夹具：' + prompt)
+            await expect(latest.locator('.job-result')).to_have_text('Completed', timeout=10000)
+            await expect(page.locator('#run-result-body')).to_have_text('Browser fixture: ' + prompt)
             assert await page.locator('#run-result-body img').count() == 0
             assert await page.evaluate('window.__reply_xss === undefined')
             await page.screenshot(path=str(tmp_path / 'reply-synthetic.png'), full_page=True)
-            # 接口拒绝留在结果区，不能继续显示上一次成功或恢复旧输入。
+            # API rejection stays in the result panel; do not retain previous success or restore old input.
             async def reject_run(route):
-                await route.fulfill(status=400, content_type='application/json', body='{"error":{"code":"synthetic_rejection","message":"合成拒绝，请修改输入"}}')
+                await route.fulfill(status=400, content_type='application/json', body='{"error":{"code":"synthetic_rejection","message":"Synthetic rejection; revise the input"}}')
             await page.route('**/api/runs', reject_run)
-            await page.locator('#run-prompt').fill('失败后保留的新输入')
+            await page.locator('#run-prompt').fill('New input retained after failure')
             await page.locator('#run-form button[type="submit"]').click()
-            await expect(page.locator('#run-result-title')).to_have_text('发送失败')
-            await expect(page.locator('#run-result-body')).to_contain_text('合成拒绝')
+            await expect(page.locator('#run-result-title')).to_have_text('Submission failed')
+            await expect(page.locator('#run-result-body')).to_contain_text('Synthetic rejection')
             await expect(page.locator('#run-copy')).not_to_be_visible()
-            await page.locator('#run-prompt').fill('临时编辑')
+            await page.locator('#run-prompt').fill('Temporary edit')
             await page.locator('#run-retry').click()
-            await expect(page.locator('#run-prompt')).to_have_value('失败后保留的新输入')
+            await expect(page.locator('#run-prompt')).to_have_value('New input retained after failure')
             await page.unroute('**/api/runs', reject_run)
             await navigate("history")
             await expect(page.locator("#view-history")).not_to_contain_text(
@@ -391,7 +394,7 @@ for line in sys.stdin:
                     break
                 await asyncio.sleep(0.02)
             assert (workspace / "native-pid").exists()
-            # 沙箱内PID不是宿主PID；从本测试服务的直属子进程获取真实监督PID。
+            # Sandbox PIDs differ from host PIDs; get the real supervisor PID from this test service's direct children.
             native_pids = [int(pid) for pid in Path(
                 f'/proc/{server.pid}/task/{server.pid}/children'
             ).read_text().split()]
@@ -400,7 +403,7 @@ for line in sys.stdin:
             try:
                 removable = next(a for a in store.accounts() if a.agent == "codex")
                 marker = Path(removable.profile) / "synthetic-not-credentials"
-                # 官方认证可能已经创建该独立profile，夹具只追加保留标记。
+                # Official authentication may already have created the isolated profile; the fixture only adds a preservation marker.
                 marker.parent.mkdir(parents=True, exist_ok=True)
                 marker.write_text("preserve")
             finally:
@@ -414,15 +417,15 @@ for line in sys.stdin:
             await page.locator("#batch-remove").click()
             await page.locator("#confirm-action").click()
             await expect(page.locator("#batch-results p")).to_have_count(2)
-            await expect(page.locator("#batch-results")).to_contain_text("失败")
-            await expect(page.locator("#batch-results")).to_contain_text("已移除")
+            await expect(page.locator("#batch-results")).to_contain_text("Failed")
+            await expect(page.locator("#batch-results")).to_contain_text("Removed")
             assert marker.read_text() == "preserve"
             await expect(page.locator('#view-accounts [data-account="fixture"]')).to_be_visible()
             await navigate("run")
             latest = page.locator('#job-list .job-card').first
             await page.locator('#run-stop').click()
             await expect(latest.locator('.cancel-job')).not_to_be_visible()
-            await expect(page.locator('#run-result-title')).to_have_text('已停止')
+            await expect(page.locator('#run-result-title')).to_have_text('Stopped')
             await expect(page.locator('#run-prompt')).to_have_value('SLOW')
             assert all(not Path(f'/proc/{pid}').exists() for pid in native_pids)
             store = Store(home)
@@ -440,9 +443,9 @@ for line in sys.stdin:
             refresh_response = await refreshed.value
             assert refresh_response.status == 202, await refresh_response.text()
             await expect(page.locator('#view-quota [data-account="fixture"]')).to_contain_text(
-                "需要登录", timeout=10000
+                "Sign-in required", timeout=10000
             )
-            await expect(page.locator("#toast-region")).not_to_contain_text("配额已更新")
+            await expect(page.locator("#toast-region")).not_to_contain_text("Quota updated")
             await navigate("accounts")
             await page.screenshot(
                 path=str(tmp_path / "accounts-dark.png"), full_page=True, animations="disabled"
@@ -470,7 +473,7 @@ for line in sys.stdin:
             )
             assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert not errors, errors
-            # 全新浏览器上下文直接访问普通端口，不需要会话链接或保存令牌。
+            # A fresh browser context uses the ordinary port without session links or stored tokens.
             isolated = await browser.new_context()
             bad_page = await isolated.new_page()
             bad_page.on("pageerror", lambda error: errors.append(str(error)))
@@ -479,7 +482,7 @@ for line in sys.stdin:
             await expect(bad_page.locator('#run-agent option')).to_have_count(3)
             assert await bad_page.evaluate("sessionStorage.getItem('seatmux-token')") is None
             assert not errors, errors
-            # 使用同一端口重启服务；页面不需要新令牌或特殊启动链接。
+            # Restart on the same port; the page needs no new token or special launch link.
             server.send_signal(signal.SIGINT)
             await asyncio.wait_for(server.wait(), 10)
             assert not (await stderr_task).decode(errors="replace")

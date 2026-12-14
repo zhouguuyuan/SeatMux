@@ -1,4 +1,4 @@
-"""只读额度协议、凭据边界与现有查询池的集成回归，全部使用合成数据。"""
+"""Read-only quota protocol, credential boundaries, and query-pool integration use synthetic data only."""
 import asyncio
 import json
 
@@ -70,7 +70,7 @@ async def test_new_http_observation_matches_windows_and_preserves_zero(
         return httpx.Response(200, json=payload(weekly_only=weekly_only, remaining=remaining))
 
     clients = install_http(monkeypatch, handler)
-    monkeypatch.setattr(native, "run_process", lambda *a, **kw: pytest.fail("不能启动CLI"))
+    monkeypatch.setattr(native, "run_process", lambda *a, **kw: pytest.fail("Must not start the CLI"))
     observed = []
     snapshot = await native.query_quota(get_agent("agy"), account, "gemini", str(tmp_path),
                                         state_home=tmp_path / "state", on_snapshot=observed.append)
@@ -173,7 +173,7 @@ async def test_expired_token_uses_official_cli_without_http(credentials, tmp_pat
     path.write_text(json.dumps(data))
     monkeypatch.setattr("seatmux.adapters.agy_isolation.prepare_agy_launch",
                         lambda a, argv, **kw: (argv, {}, str(tmp_path)))
-    install_http(monkeypatch, lambda req: pytest.fail("过期凭据不能发HTTP"))
+    install_http(monkeypatch, lambda req: pytest.fail("Expired credentials must not issue HTTP requests"))
     snapshot = await native.query_quota(get_agent("agy"), account, "gemini", str(tmp_path),
                                         state_home=tmp_path / "state")
     assert snapshot.available() and snapshot.source == "official-cli"

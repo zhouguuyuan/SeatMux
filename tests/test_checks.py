@@ -1,4 +1,4 @@
-"""检查与生成分池、共享额度、周期生命周期的可证伪回归。"""
+"""Falsifiable regressions for separate check/generation pools, shared quota, and periodic lifecycle."""
 import asyncio
 import time
 from dataclasses import replace
@@ -31,7 +31,7 @@ def test_observers_do_not_consume_task_slots_and_login_still_exclusive(store):
         for group, purpose in (("gemini", "run"), ("auth-check", "observe"), ("gemini", "observe")):
             _, lease = store.reserve("antigravity", group, "one", purpose=purpose)
             leases.append(lease)
-        with pytest.raises(SeatMuxError, match="并发上限"):
+        with pytest.raises(SeatMuxError, match="concurrency limit"):
             store.reserve("antigravity", "gemini", "one")
         with pytest.raises(SeatMuxError):
             store.reserve("antigravity", "auth", "one")
@@ -252,7 +252,7 @@ def test_lifespan_periodic_check_without_frontend_requests(store, monkeypatch):
     monkeypatch.setattr(operations, "query_quota", quota)
     update_settings(store.home, {"health_interval": 1})
     with TestClient(web.create_app(store.home, port=8765), base_url="http://127.0.0.1:8765"):
-        # 没有 GET/POST，也没有浏览器；真实 lifespan 的后台循环仍应刷新。
+        # Without GET/POST or a browser, the real lifespan background loop must still refresh.
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
             if len(calls) >= 2 and store.quota("one", "3p") is not None:

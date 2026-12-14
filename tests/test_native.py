@@ -12,7 +12,7 @@ from seatmux.models import Account, RunRequest, SeatMuxError
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 async def test_native_real_subprocess(agent, oauth_account, tmp_path):
     account = oauth_account(agent)
-    prompt = "literal; touch SHOULD_NOT_EXIST\n多行任务"
+    prompt = "literal; touch SHOULD_NOT_EXIST\nMultiline task"
     result = await execute_native(
         get_agent(agent), account, RunRequest(agent, prompt, cwd=str(tmp_path)),
         state_home=tmp_path / "state",
@@ -151,7 +151,7 @@ async def test_quota_uses_cli_only(oauth_account, tmp_path, monkeypatch):
 
     update_settings(tmp_path / 'state', {'quota_transport': 'cli'})
     monkeypatch.setattr('seatmux.adapters.agy_quota.read_access_token',
-                        lambda *args: pytest.fail('cli模式不得读取凭据'))
+                        lambda *args: pytest.fail('CLI mode must not read credentials'))
     snapshot = await query_quota(get_agent("antigravity"), account, "gemini", str(tmp_path),
                                  state_home=tmp_path / 'state')
     assert snapshot.available() and snapshot.headroom == 0.7

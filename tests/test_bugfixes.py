@@ -1,4 +1,4 @@
-"""权限交互、MCP 边界和重复取消的回归。"""
+"""Regressions for permission interaction, MCP boundaries, and repeated cancellation."""
 
 import asyncio
 import json
@@ -93,9 +93,9 @@ async def test_concurrent_permissions_are_bound_to_job_and_consumed_once(tmp_pat
         await asyncio.wait_for(asyncio.gather(ready.get(), ready.get()), 2)
         first, second = rows
         ident = first["permissions"][0]["id"]
-        with pytest.raises(SeatMuxError, match="已处理"):
+        with pytest.raises(SeatMuxError, match="already handled"):
             jobs.resolve_permission(second["id"], ident, "yes")
-        with pytest.raises(SeatMuxError, match="只能选择"):
+        with pytest.raises(SeatMuxError, match="Choose only"):
             jobs.resolve_permission(first["id"], ident, "invented")
         jobs.resolve_permission(first["id"], ident, "yes")
         with pytest.raises(SeatMuxError):
@@ -183,7 +183,7 @@ async def test_repeated_cancel_waits_for_native_cleanup(tmp_path, monkeypatch):
     task = asyncio.create_task(runtime.run_process([sys.executable, "-c", "import time; time.sleep(60)"],
                                                   cwd=str(tmp_path), env=dict(os.environ)))
     try:
-        # 任务进入 stdout 等待后再取消，确保测试覆盖清理而非启动竞态。
+        # Cancel after stdout waiting begins, exercising cleanup rather than a startup race.
         async with asyncio.timeout(2):
             while not any(t.get_coro().__name__ == "read" for t in asyncio.all_tasks()):
                 await asyncio.sleep(.001)

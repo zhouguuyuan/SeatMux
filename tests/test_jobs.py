@@ -13,7 +13,7 @@ async def finish_jobs(jobs):
 
 
 async def success(store):
-    return {"status": "success", "response": "仅在详情中出现的结果"}
+    return {"status": "success", "response": "Result shown only in details"}
 
 
 async def test_three_jobs_overlap_and_queue_is_fifo(tmp_path):
@@ -237,7 +237,7 @@ async def test_operation_failure_does_not_block_next_job(tmp_path):
     jobs = Jobs(tmp_path, max_running=1)
 
     async def fail(store):
-        raise SeatMuxError("synthetic_failure", "测试错误")
+        raise SeatMuxError("synthetic_failure", "Synthetic error")
 
     try:
         first = jobs.start("run", fail)

@@ -1,3 +1,3 @@
-"""SeatMux：官方 Agent CLI 的账号与无头执行入口。"""
+"""SeatMux: account and headless execution entry point for official agent CLIs."""
 
 __version__ = "0.1.0"

@@ -27,6 +27,8 @@ jobs:
           uv run --no-sync ruff check src tests
           bash -n seatmux.sh
           node --check src/seatmux/static/app.js
+      - name: English runtime and bundled guidance
+        run: uv run --no-sync pytest -q tests/test_english_surface.py
       - name: Concurrent operations and task queue
         run: uv run --no-sync pytest -q tests/test_operations.py tests/test_jobs.py tests/test_verification.py
       - name: OAuth-only execution policy

@@ -103,7 +103,7 @@ def test_environment_is_allowlisted_and_allowed_env_is_rejected(tmp_path, monkey
     assert env["http_proxy"] == "http://proxy.example"
     assert env["HTTP_PROXY"] == "http://upper-proxy.invalid:8123"
     assert "AGY_AUTH_TOKEN" not in env
-    # updater开关由额度调用点设置，不能偷偷改变普通任务/登录环境。
+    # The quota call site owns the updater flag; ordinary task and sign-in environments must remain unchanged.
     assert "AGY_CLI_DISABLE_AUTO_UPDATE" not in env
     assert "DBUS_SESSION_BUS_ADDRESS" not in env
     assert "DISPLAY" not in env and "WAYLAND_DISPLAY" not in env

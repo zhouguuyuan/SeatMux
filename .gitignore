@@ -11,7 +11,7 @@ build/
 .env
 .env.*
 *.log
-# 本机账号状态及SQLite sidecar不属于源码。
+# Local account state and SQLite sidecars are not source code.
 *.db
 *.db-shm
 *.db-wal

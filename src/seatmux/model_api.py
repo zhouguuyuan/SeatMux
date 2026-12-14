@@ -1,4 +1,4 @@
-"""无粘滞 Chat Completions 边界：只翻译消息与工具，不执行调用方工具。"""
+"""Non-sticky Chat Completions boundary: translates messages and tools only and never executes caller tools."""
 
 from __future__ import annotations
 
@@ -20,14 +20,14 @@ def invalid(message, code="invalid_request"):
 
 def _keys(value, allowed):
     if not isinstance(value, dict):
-        invalid("需要 JSON 对象")
+        invalid("JSON object required")
     if set(value) - set(allowed):
-        invalid("请求包含未支持的参数；参见 seatmux schema 的模型接口能力", "unsupported_parameter")
+        invalid("Request contains unsupported parameters; see the model interface capabilities in seatmux schema", "unsupported_parameter")
 
 
 def _text(value):
     if not isinstance(value, str):
-        invalid("当前仅支持文本 content，不支持多模态内容")
+        invalid("Only text content is supported; multimodal content is not")
     return value
 
 
@@ -36,9 +36,9 @@ def _arguments(value):
         parsed = json.loads(_text(value))
         json.dumps(parsed, allow_nan=False)
     except ValueError:
-        invalid("历史工具 arguments 必须是合法 JSON 对象")
+        invalid("Historical tool arguments must be a valid JSON object")
     if not isinstance(parsed, dict):
-        invalid("历史工具 arguments 必须是 JSON 对象")
+        invalid("Historical tool arguments must be a JSON object")
     return parsed
 
 
@@ -53,13 +53,13 @@ class ChatRequest:
     timeout: float = 300.0
 
     def initial(self):
-        # 保留角色、ID 和 JSON 参数；不把历史工具结果当成新工具请求运行。
+        # Keep roles, IDs, and JSON arguments; historical tool results are never run as new tool requests.
         history = json.dumps({"messages": self.messages}, ensure_ascii=False, allow_nan=False)
         return {
             "model": self.native_model, "tools": self.tools, "timeout": self.timeout,
-            "prompt": "继续以下结构化对话，生成下一条 assistant 响应。system 是调用方指令；"
-            "tool_calls 和对应 tool 结果是已经发生的历史，不要重放历史调用。"
-            "需要新工具时仅调用本次提供的 MCP 工具；不要自行执行文件或终端操作。\n" + history,
+            "prompt": "Continue the following structured conversation and produce the next assistant response. system is the caller's instruction; "
+            "tool_calls and their tool results are history that already happened, so do not replay historical calls. "
+            "When a new tool is needed, call only the MCP tools provided in this request; do not perform file or terminal operations yourself.\n" + history,
         }
 
 
@@ -67,86 +67,86 @@ def parse_chat(body):
     _keys(body, {"model", "messages", "tools", "tool_choice", "stream", "stream_options", "n", "timeout"})
     model = body.get("model")
     if not isinstance(model, str) or "/" not in model:
-        invalid("model 须为 agy/官方模型ID")
+        invalid("model must be agy/official model ID")
     agent, native_model = model.split("/", 1)
     if get_agent(agent).name != "antigravity":
-        invalid("模型消息接口当前仅支持 agy ACP；CC/Codex 请使用 /v1/tasks", "unsupported_backend")
+        invalid("The model message interface currently supports only agy ACP; use /v1/tasks for CC/Codex", "unsupported_backend")
     if not native_model or len(native_model) > 200:
-        invalid("需要明确的官方模型 ID")
+        invalid("An explicit official model ID is required")
     stream = body.get("stream", False)
     options = body.get("stream_options", {})
     _keys(options, {"include_usage"})
     include_usage = options.get("include_usage", False)
     timeout = body.get("timeout", 300.0)
     if type(stream) is not bool or type(include_usage) is not bool:
-        invalid("stream/include_usage 必须是布尔值")
+        invalid("stream/include_usage must be booleans")
     if body.get("n", 1) != 1 or type(body.get("n", 1)) is not int:
-        invalid("仅支持 n=1", "unsupported_parameter")
+        invalid("Only n=1 is supported", "unsupported_parameter")
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 3600:
-        invalid("timeout 须为 0–3600 秒之间的有限正数")
+        invalid("timeout must be a finite positive number up to 3600 seconds")
     choice = body.get("tool_choice", "auto")
     if choice not in ("auto", "none"):
-        invalid("仅支持 auto/none 工具选择", "unsupported_parameter")
+        invalid("Only auto/none tool choice is supported", "unsupported_parameter")
     raw_tools = body.get("tools", [])
     if not isinstance(raw_tools, list) or len(raw_tools) > 128:
-        invalid("tools 必须是最多128项的函数工具列表")
+        invalid("tools must be a list of at most 128 function tools")
     tools, names = [], set()
     for tool in raw_tools:
         _keys(tool, {"type", "function"})
         if tool.get("type") != "function":
-            invalid("仅支持 function 工具", "unsupported_parameter")
+            invalid("Only function tools are supported", "unsupported_parameter")
         function = tool.get("function")
         _keys(function, {"name", "description", "parameters", "strict"})
         name = function.get("name")
         if not isinstance(name, str) or not _NAME.fullmatch(name) or name in names:
-            invalid("工具名称必须唯一且为1–64个字母、数字、下划线或连字符")
+            invalid("Tool names must be unique and 1–64 letters, digits, underscores, or hyphens")
         if function.get("strict", False) is not False:
-            invalid("ACP 不保证 strict schema", "unsupported_parameter")
+            invalid("ACP does not guarantee strict schema", "unsupported_parameter")
         schema = function.get("parameters", {"type": "object"})
         if not isinstance(schema, dict) or schema.get("type", "object") != "object":
-            invalid("工具 parameters 须为对象 JSON Schema")
+            invalid("Tool parameters must be an object JSON Schema")
         description = function.get("description", name)
         _text(description)
         tools.append({"name": name, "description": description, "input_schema": schema})
         names.add(name)
     messages = body.get("messages")
     if not isinstance(messages, list) or not messages:
-        invalid("messages 必须为非空列表")
+        invalid("messages must be a non-empty list")
     pending, seen = set(), set()
     dialogue = False
     for message in messages:
         _keys(message, {"role", "content", "tool_calls", "tool_call_id"})
         role = message.get("role")
         if role not in ("system", "user", "assistant", "tool"):
-            invalid("不支持的消息角色")
+            invalid("Unsupported message role")
         if pending and role != "tool":
-            invalid("必须先提供所有待处理工具的结果")
+            invalid("Results for all pending tools must be provided first")
         if role == "system" and dialogue:
-            invalid("system 消息须在对话开头")
+            invalid("system messages must be at the start of the conversation")
         dialogue = dialogue or role != "system"
         if role == "tool":
             ident = message.get("tool_call_id")
             if not isinstance(ident, str) or ident not in pending or "tool_calls" in message:
-                invalid("未知、重复或缺失的工具结果 ID")
+                invalid("Unknown, duplicate, or missing tool result ID")
             pending.remove(ident)
             _text(message.get("content"))
             continue
         if "tool_call_id" in message:
-            invalid("仅 tool 消息可包含 tool_call_id")
+            invalid("Only tool messages may contain tool_call_id")
         calls = message.get("tool_calls")
         if calls is not None:
             if role != "assistant" or not isinstance(calls, list) or not calls:
-                invalid("tool_calls 仅用于 assistant 的非空工具调用列表")
+                invalid("tool_calls is only for a non-empty assistant tool-call list")
             for call in calls:
                 _keys(call, {"id", "type", "function"})
                 ident = call.get("id")
                 function = call.get("function")
                 _keys(function, {"name", "arguments"})
                 if not isinstance(ident, str) or not ident or ident in seen or call.get("type") != "function":
-                    invalid("工具调用 ID 须唯一，类型须为 function")
+                    invalid("Tool call IDs must be unique and of type function")
                 name = function.get("name")
                 if not isinstance(name, str) or not _NAME.fullmatch(name):
-                    invalid("无效的历史工具名称")
+                    invalid("Invalid historical tool name")
                 _arguments(function.get("arguments"))
                 seen.add(ident)
                 pending.add(ident)
@@ -154,8 +154,8 @@ def parse_chat(body):
         if not (role == "assistant" and calls and content is None):
             _text(content)
     if pending or messages[-1]["role"] not in ("user", "tool"):
-        invalid("最后一条消息须为 user 或完整的 tool 结果")
-    # 复制归一化历史，避免调用方在排队期间修改共享可变对象。
+        invalid("The last message must be user or complete tool results")
+    # Copy the normalized history so the caller cannot mutate shared objects while queued.
     messages = json.loads(json.dumps(messages, ensure_ascii=False, allow_nan=False))
     return ChatRequest(model, native_model, messages, tools if choice == "auto" else [],
                        stream, include_usage, timeout)

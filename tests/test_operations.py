@@ -229,7 +229,7 @@ async def test_auto_refresh_uses_freshness_not_availability(
         "reset": QuotaSnapshot("seat0", "gemini", (QuotaWindow("weekly", 0, now - 1),)),
         "unknown": QuotaSnapshot("seat0", "gemini"),
     }[state]
-    # 此参数化测试建立起始缓存；旧结果覆盖新观测另有独立回归验证。
+    # This parameterization establishes the initial cache; stale-result overwrites have separate regression coverage.
     quota_store.db.execute("DELETE FROM quotas WHERE account='seat0'")
     quota_store.save_quota(candidate)
     called = []
@@ -240,7 +240,7 @@ async def test_auto_refresh_uses_freshness_not_availability(
 
     monkeypatch.setattr(operations, "query_quota", query)
     monkeypatch.setattr("seatmux.selector.validate_account", lambda *args, **kwargs: None)
-    request = RunRequest("agy", "测试", "gemini-test", cwd=str(quota_store.home))
+    request = RunRequest("agy", "Test", "gemini-test", cwd=str(quota_store.home))
     for _ in range(2):
         _, _, selected, lease = await operations.reserve_request(quota_store, request)
         try:
@@ -281,11 +281,11 @@ async def test_run_timeout_includes_quota_and_releases_probe_leases(quota_store,
             active -= 1
 
     def unexpected_selection(*args):
-        pytest.fail("刷新超时后不应选号或启动任务")
+        pytest.fail("After refresh timeout, do not select an account or start a task")
 
     monkeypatch.setattr(operations, "query_quota", query)
     monkeypatch.setattr(operations, "select_account", unexpected_selection)
-    request = RunRequest("agy", "测试", "gemini-test", cwd=str(quota_store.home), timeout=0.1)
+    request = RunRequest("agy", "Test", "gemini-test", cwd=str(quota_store.home), timeout=0.1)
     started = time.monotonic()
     with pytest.raises(SeatMuxError) as exc:
         await operations.run_request(quota_store, request)
@@ -311,14 +311,14 @@ async def test_run_passes_original_deadline_and_preserves_adapter_diagnostics(qu
         remaining = deadline - asyncio.get_running_loop().time()
         assert 0 < remaining < request.timeout - 0.04
         return RunResult(agent=request.agent, account=account.name, status="timeout",
-                         error={"code": "timeout", "message": "测试超时"}, protocol="acp",
+                         error={"code": "timeout", "message": "Synthetic timeout"}, protocol="acp",
                          auth_method="oauth-personal", native_exit_code=-15,
                          process_cleanup="terminated")
 
-    # 固定账号避免本用例无关的配额刷新；延迟放在同一个 reserve_request 入口。
+    # Pin the account to avoid unrelated quota refresh; delay the same reserve_request entry point.
     monkeypatch.setattr(operations, "reserve_request", delayed_reserve)
     monkeypatch.setattr(acp, "execute_acp", execute)
-    request = RunRequest("agy", "测试", "gemini-test", "seat0", str(quota_store.home), 0.5)
+    request = RunRequest("agy", "Test", "gemini-test", "seat0", str(quota_store.home), 0.5)
     result = await operations.run_request(quota_store, request)
     assert result.status == "timeout" and result.protocol == "acp"
     assert result.auth_method == "oauth-personal" and result.native_exit_code == -15
@@ -341,12 +341,12 @@ async def test_native_probe_consumes_task_budget(quota_store, monkeypatch):
         return {"error": {"code": "timeout"}}
 
     async def unexpected_execute(*args, **kwargs):
-        pytest.fail("认证耗尽预算后不应执行任务")
+        pytest.fail("Do not execute after authentication exhausts the budget")
 
     monkeypatch.setattr(operations, "reserve_request", reserve)
     monkeypatch.setattr(verification, "probe_account", probe)
     monkeypatch.setattr(operations, "execute_native", unexpected_execute)
-    request = RunRequest("agy", "测试", "gemini-test", "seat0", str(quota_store.home), 0.05)
+    request = RunRequest("agy", "Test", "gemini-test", "seat0", str(quota_store.home), 0.05)
     result = await operations.run_request(quota_store, request)
     assert result.status == "timeout" and result.account == "seat0"
     assert result.native_exit_code is None and not quota_store.inflight()

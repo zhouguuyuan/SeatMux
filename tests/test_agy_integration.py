@@ -1,4 +1,4 @@
-"""隔离器接线测试；只启动自建fake，不执行Google登录或真实模型。"""
+"""Isolation wiring tests use synthetic processes, never Google sign-in or real models."""
 
 import asyncio
 import json
@@ -20,7 +20,7 @@ def isolated_account(tmp_path):
     from seatmux.adapters.agy_isolation import available
 
     if not available():
-        pytest.skip("需要Linux/bwrap")
+        pytest.skip("Requires Linux/bwrap")
     home = tmp_path / "state"
     profile = home / "profiles" / "one"
     profile.mkdir(parents=True, mode=0o700)
@@ -31,7 +31,7 @@ def isolated_account(tmp_path):
 import json, os, subprocess, sys, time
 from pathlib import Path
 h = Path.home()
-# 合成内容只供fake读取；路径须与私有会话原位挂载契约一致。
+# Synthetic content is only for the fake; paths must match the private-session in-place mount contract.
 session = h / '.gemini/antigravity-cli/antigravity-oauth-token'
 assert "DBUS_SESSION_BUS_ADDRESS" not in os.environ
 assert "GOOGLE_API_KEY" not in os.environ
@@ -133,7 +133,7 @@ def test_cli_login_quota_run_use_same_isolated_home(isolated_account, monkeypatc
 
 
 def seed_synthetic_auth(account):
-    # 不是真实OAuth格式，也不用于证明厂商认证；仅让fake走完整隔离路径。
+    # Not real OAuth or evidence of provider authentication; only exercises the complete isolation path with a fake.
     token = Path(account.profile) / ".gemini/antigravity-cli/antigravity-oauth-token"
     token.parent.mkdir(parents=True, exist_ok=True)
     token.write_text("test-only")
@@ -183,7 +183,7 @@ async def test_bwrap_timeout_and_cancel_stop_owned_descendants(isolated_account,
                     break
                 await asyncio.sleep(0.01)
             if task.done():
-                await task  # 优先报告实际启动失败，而非只有ready标记缺失。
+                await task  # Report actual startup failure before a missing ready marker.
             assert (workspace / "ready").exists()
             task.cancel()
             with pytest.raises(asyncio.CancelledError):

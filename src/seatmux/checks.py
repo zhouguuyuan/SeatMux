@@ -1,4 +1,4 @@
-"""有界检查预算与共享等待；不持有认证秘密。"""
+"""Bounded check budget and shared waiting; holds no authentication secrets."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ class SharedChecks:
 
     async def call(self, key, revision, operation):
         if self.closed:
-            raise SeatMuxError("service_stopping", "检查服务正在关闭")
+            raise SeatMuxError("service_stopping", "Check service is shutting down")
         entry = self.pending.get(key)
         if entry is None or entry["revision"] != revision:
             entry = {"task": asyncio.create_task(operation()), "waiters": 0, "revision": revision}

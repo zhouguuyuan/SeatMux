@@ -1,4 +1,4 @@
-"""原生失败提供真实原因；非零退出、权限拒绝和取消不伪装成功。"""
+"""Native failures preserve actual causes; nonzero exit, denial, and cancellation cannot masquerade as success."""
 
 import json
 import signal
@@ -59,10 +59,10 @@ def test_structured_diagnostics_are_bounded_redacted_and_not_tool_input():
     ("claude", {"type": "result", "subtype": "success", "result": "partial reply"},
      "Permission denied", 23, "permission_required", "Permission denied"),
     ("claude", {"type": "result", "permission_denials": ["write_file"]}, "", 1,
-     "permission_required", "工具权限"),
+     "permission_required", "tool permission"),
     ("claude", {"type": "result", "is_error": True, "errors": ["model unavailable"]},
      "request rejected", 23, "native_error", "model unavailable"),
-    ("claude", "", "", 23, "native_error", "未提供错误输出"),
+    ("claude", "", "", 23, "native_error", "no error output provided"),
 ])
 async def test_actual_nonzero_process_preserves_stdout_diagnostics_and_exit_code(
     oauth_account, tmp_path, agent, stdout, stderr, exit_code, code, detail,
@@ -140,7 +140,7 @@ async def test_interrupted_process_cannot_be_promoted_by_success_json(
     assert result.status == status and result.error["code"] == status
     assert result.native_exit_code == -15
     assert result.response == "partial"
-    assert "已" in result.error["message"]
+    assert "owned processes were reaped" in result.error["message"]
 
 
 @pytest.mark.parametrize("code", [

@@ -1,4 +1,4 @@
-"""认证响应丢失与重复终端请求的回归；不连接真实厂商。"""
+"""Regressions for lost authentication responses and duplicate terminal requests, without real providers."""
 
 import asyncio
 import sys

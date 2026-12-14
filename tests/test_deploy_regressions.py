@@ -12,7 +12,7 @@ def test_foreground_commands_cannot_target_another_registered_instance(tmp_path,
     monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'config'))
     service._write_config({'unit': service.DEFAULT_UNIT, 'home': str(tmp_path / 'live'), 'port': 8765})
     monkeypatch.setattr(service, '_source_root', lambda: tmp_path / 'source with spaces')
-    monkeypatch.setattr(service, '_status', lambda _: pytest.fail('不能查询其他实例的 unit'))
+    monkeypatch.setattr(service, '_status', lambda _: pytest.fail('Must not query the unit of another instance'))
     home = tmp_path / 'isolated home'
     info = deploy.runtime_info(home, 18765)
     assert info['unit'] is None
@@ -45,6 +45,6 @@ def test_repeated_noop_update_keeps_previous_rollback_point(tmp_path, monkeypatc
 def test_multi_instance_cannot_reuse_another_home_or_port(tmp_path, monkeypatch):
     monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'config'))
     service._write_config({'unit':service.DEFAULT_UNIT, 'home':str(tmp_path/'state'), 'port':8765})
-    monkeypatch.setattr(service, '_systemd_required', lambda: pytest.fail('冲突应在调用 systemd 前拒绝'))
-    with pytest.raises(service.ServiceFailure, match='其他实例'):
+    monkeypatch.setattr(service, '_systemd_required', lambda: pytest.fail('Reject conflicts before calling systemd'))
+    with pytest.raises(service.ServiceFailure, match='Another instance already registered'):
         service._start(argparse.Namespace(home=tmp_path/'state', port=8766, unit='seatmux-b.service'))

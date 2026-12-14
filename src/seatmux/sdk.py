@@ -1,4 +1,4 @@
-"""公共异步接口：与 NDJSON 共用执行器，不创建 SeatMux 包装进程或安装信号处理器。"""
+"""Public async interface: shares the executor with NDJSON and creates no SeatMux wrapper process or signal handlers."""
 from __future__ import annotations
 
 import asyncio
@@ -16,7 +16,7 @@ from seatmux.store import Store
 def _home(value):
     path = Path(value).expanduser()
     if not path.is_absolute():
-        raise ValueError("home 必须是绝对状态目录；不猜测宿主的账号池")
+        raise ValueError("home must be an absolute state directory; the host's account pool is never guessed")
     return path
 
 
@@ -30,14 +30,14 @@ def _error(exc, *, code=None):
 
 
 class ModelSession:
-    """单所有者会话；事件有界排队，关闭等待原生进程、MCP 和账号租约完整回收。"""
+    """Single-owner session; events are queued with a bound, and closing waits for full cleanup of the native process, MCP, and account lease."""
 
     def __init__(self, *, home, max_pending_events=128, max_pending_commands=32):
         if (type(max_pending_events) is not int or max_pending_events < 1
                 or type(max_pending_commands) is not int or max_pending_commands < 1):
-            raise ValueError("事件与命令队列上限必须为正整数")
+            raise ValueError("event and command queue limits must be positive integers")
         self.home = _home(home)
-        # 多留一个终态槽，慢消费者也能收到失败，不丢弃错误或伪造成功。
+        # Reserve one extra terminal slot so slow consumers still receive failures; errors are never dropped or faked as success.
         self._events = asyncio.Queue(maxsize=max_pending_events + 1)
         self._event_limit = max_pending_events
         self._commands = asyncio.Queue(maxsize=max_pending_commands)
@@ -59,28 +59,28 @@ class ModelSession:
 
     async def send(self, command):
         if not isinstance(command, dict):
-            raise ValueError("会话命令须为对象")
+            raise ValueError("session commands must be objects")
         if self._closed or self._finished.is_set():
-            raise SeatMuxError("session_closed", "会话已结束；不会重放原任务")
+            raise SeatMuxError("session_closed", "Session has ended; the original task will not be replayed")
         if self._runner is None:
             if command.get("type") != "start":
-                raise ValueError("首条命令必须为 start")
+                raise ValueError("the first command must be start")
             validate_version(command)
-            # start 的业务参数与工具结构继续由共用执行器校验，避免两套规则漂移。
+            # start's business parameters and tool structure are still validated by the shared executor so two rule sets cannot drift.
             self._runner = asyncio.create_task(self._run(dict(command)), name="seatmux.sdk.model")
-            # 先进入 runner 的 try/finally，再允许立即 cancel/close；避免取消尚未开始的 Task 丢终态。
+            # Enter the runner's try/finally before allowing an immediate cancel/close, so cancelling a not-yet-started Task cannot lose its terminal state.
             await self._started.wait()
             return
         if command.get("type") == "cancel":
             self._runner.cancel()
             return
         if command.get("type") != "tool_result":
-            raise ValueError("会话启动后仅接受 tool_result 或 cancel")
+            raise ValueError("after start, a session accepts only tool_result or cancel")
         try:
             self._commands.put_nowait(dict(command))
         except asyncio.QueueFull:
-            # 此条未交付给执行器，调用方可等待队列消费；不自动重派或重放。
-            raise SeatMuxError("command_queue_full", "工具结果队列已满；本条未交付") from None
+            # This command was not delivered to the executor; the caller may wait for the queue to drain. Nothing is redispatched or replayed automatically.
+            raise SeatMuxError("command_queue_full", "Tool result queue is full; this result was not delivered") from None
 
     def _emit(self, message):
         if self._overflow:
@@ -106,10 +106,10 @@ class ModelSession:
             )
             terminal = {"type": "done", **result.to_dict()}
         except asyncio.CancelledError as exc:
-            terminal = (_error(SeatMuxError("slow_consumer", "事件队列已满；会话已停止并清理"))
+            terminal = (_error(SeatMuxError("slow_consumer", "Event queue is full; session stopped and cleaned up"))
                         if self._overflow else _error(exc, code="cancelled"))
             if terminal["error"]["code"] == "cancelled":
-                terminal["error"]["message"] = "调用方取消会话；已完成自有资源清理"
+                terminal["error"]["message"] = "Caller cancelled the session; owned resources were cleaned up"
         except Exception as exc:
             terminal = _error(exc)
         finally:
@@ -119,7 +119,7 @@ class ModelSession:
             except Exception as exc:
                 terminal = _error(exc, code="process_cleanup_failed")
             if self._overflow and terminal.get("type") != "error":
-                terminal = _error(SeatMuxError("slow_consumer", "事件队列已满；会话已停止并清理"))
+                terminal = _error(SeatMuxError("slow_consumer", "Event queue is full; session stopped and cleaned up"))
             if terminal.get("type") == "error" and self.diagnostic:
                 terminal["error"]["diagnostic"] = self.diagnostic
             self.completion_success = terminal.get("type") == "done" and terminal.get("status") == "success"
@@ -127,9 +127,9 @@ class ModelSession:
             self._finished.set()
 
     async def receive(self):
-        """返回下一事件；终态耗尽后返回 None；同一会话只允许一个接收者。"""
+        """Return the next event, or None once the terminal event is consumed; one receiver per session."""
         if self._reader is not None:
-            raise RuntimeError("同一会话不能并发 receive")
+            raise RuntimeError("a session cannot receive concurrently")
         if self._finished.is_set() and self._events.empty():
             return None
         self._reader = asyncio.create_task(self._events.get())
@@ -150,7 +150,7 @@ class ModelSession:
             await self._runner
         else:
             self._finished.set()
-        # 释放可能仍等待未启动会话的接收者。
+        # Release any receiver still waiting on a session that never started.
         if self._reader is not None and not self._reader.done():
             self._reader.cancel()
 
@@ -171,7 +171,7 @@ class ModelSession:
 
 
 async def run_task(request: RunRequest, *, home):
-    """通用完整任务入口；与 HTTP 网关共用选号、核验、隔离、执行和租约实现。"""
+    """General complete-task entry point; shares account selection, verification, isolation, execution, and leasing with the HTTP gateway."""
     store = Store(_home(home))
     try:
         return await run_request(store, request, gateway=True)

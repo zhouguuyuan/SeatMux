@@ -1,4 +1,4 @@
-"""OAuth-only的实际操作层负对照；全部使用合成CLI，不访问厂商。"""
+"""OAuth-only negative controls exercise operations with synthetic CLIs, never providers."""
 import json
 import sys
 import time
@@ -84,7 +84,7 @@ def test_provider_selectors_cannot_leak_from_parent(name):
     assert env.get(name) != 'synthetic'
     assert env['CLAUDE_CONFIG_DIR'] == '/isolated/profile'
     assert env['HTTPS_PROXY'] == 'http://proxy'
-    with pytest.raises(SeatMuxError, match='放行'):
+    with pytest.raises(SeatMuxError, match='allow'):
         build_environment(get_agent('claude'), replace(account, allowed_env=(name,)), {name:'synthetic'})
 
 

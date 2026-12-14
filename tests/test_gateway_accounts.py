@@ -43,7 +43,7 @@ async def test_only_failed_preflight_can_select_next_account(tmp_path, fake_agen
         assert result.status == "success" and result.account == "b-good"
         assert store.verification("a-bad")["status"] != "authenticated"
         assert store.db.execute("select count(*) from runs").fetchone()[0] == 1
-        # 更新最近使用次序，让实际业务失败首先命中a；不得再执行b。
+        # Update recency so the actual business failure hits a first; b must not execute afterward.
         store.db.execute("update accounts set last_selected=0 where name='b-good'")
         result = await run_request(store, RunRequest("claude", "FAIL_NATIVE", cwd=str(tmp_path)), gateway=True)
         assert result.status != "success" and result.native_exit_code == 23
@@ -82,7 +82,7 @@ def test_nonquota_atomic_selection_respects_busy_maintenance_and_disabled(tmp_pa
         store.set_enabled("disabled", False)
         _, first = store.reserve("claude", "default", require_quota=False)
         _, second = store.reserve("claude", "default", require_quota=False)
-        with pytest.raises(SeatMuxError, match="并发空位"):
+        with pytest.raises(SeatMuxError, match="free concurrency"):
             store.reserve("claude", "default", require_quota=False)
         store.release(first)
         _, maintenance = store.reserve("claude", "auth-check", "a")

@@ -54,10 +54,10 @@ async def test_stdin_cwd_streams_and_native_exit(tmp_path):
         ],
         cwd=str(tmp_path),
         env=dict(os.environ),
-        input_text="任务",
+        input_text="Task",
     )
     assert result.status == "completed" and result.returncode == 7
-    assert str(tmp_path) in result.stdout and "任务" in result.stdout
+    assert str(tmp_path) in result.stdout and "Task" in result.stdout
     assert result.stderr.strip() == "diagnostic"
 
 
@@ -135,7 +135,7 @@ async def test_process_startup_obeys_total_budget(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_expired_deadline_does_not_start_process(tmp_path, monkeypatch):
     async def unexpected_spawn(*args, **kwargs):
-        pytest.fail("预算已耗尽，不应启动官方进程")
+        pytest.fail("Budget exhausted; must not start the official process")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", unexpected_spawn)
     result = await run_process(

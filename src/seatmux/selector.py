@@ -1,4 +1,4 @@
-"""选号只依赖有来源、未过期的配额；不使用模型token数猜余额。"""
+"""Account selection relies only on sourced, unexpired quota; model token counts are never used to guess balances."""
 
 from seatmux.adapters.registry import get_agent, validate_account
 from seatmux.models import RunRequest, model_group

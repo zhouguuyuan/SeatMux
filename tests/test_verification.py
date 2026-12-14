@@ -1,4 +1,4 @@
-"""官方命令使用本地受控夹具；永不读取真实认证或发生成请求。"""
+"""Official commands use controlled local fixtures, never real authentication or generation requests."""
 import asyncio
 import json
 import sys
@@ -82,7 +82,7 @@ def test_cli_verify_uses_same_persisted_summary(tmp_path):
 def test_registry_and_snapshot_expiry():
     assert set(AGENTS) == {"antigravity", "claude", "codex"}
     assert get_agent("cc") is get_agent("claude-code")
-    with pytest.raises(SeatMuxError, match="仅支持"):
+    with pytest.raises(SeatMuxError, match="only supports"):
         get_agent("deepseek")
     assert not public_verification()["fresh"]
     assert not public_verification(snapshot("authenticated", checked_at=time.time() - 301))["fresh"]
@@ -223,7 +223,7 @@ def wait(client, key):
         if row['status'] not in {'running', 'queued'}:
             return row
         time.sleep(.02)
-    raise AssertionError("夹具任务未完成")
+    raise AssertionError("Fixture task did not finish")
 
 
 def test_web_and_cli_contract_retired_data_and_no_implicit_probes(tmp_path, monkeypatch):
@@ -248,7 +248,7 @@ def test_web_and_cli_contract_retired_data_and_no_implicit_probes(tmp_path, monk
         assert client.post('/api/accounts', json={'agent': 'deepseek'}).status_code == 400
         assert client.post('/api/accounts/legacy/verify', json={}).status_code == 400
         assert client.post('/api/accounts/legacy/login', json={}).status_code == 400
-        assert client.patch('/api/accounts/legacy', json={'label': '保留'}).status_code == 200
+        assert client.patch('/api/accounts/legacy', json={'label': 'Preserve'}).status_code == 200
         row = wait(client, client.post('/api/accounts/claude/verify', json={}).json()['job']['id'])
         assert row['status'] == 'success'
         assert row['result']['verification']['status'] == 'authenticated'

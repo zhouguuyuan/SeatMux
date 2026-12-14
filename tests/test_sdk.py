@@ -1,4 +1,4 @@
-"""公共对象协议与旧执行器的真实 ACP/MCP 互操作，不使用真实账号。"""
+"""Public object protocol and legacy executor interoperability through real ACP/MCP without real accounts."""
 import asyncio
 import json
 
@@ -195,7 +195,7 @@ async def test_run_task_reuses_gateway_pipeline_and_closes_own_store(tmp_path, m
 async def test_sdk_error_diagnostics_are_redacted_without_global_output(tmp_path, monkeypatch, capsys):
     async def fail(store, initial, reader, emit, **kwargs):
         kwargs["diagnostic_sink"]("access_token=private-token rejected")
-        error = SeatMuxError("auth_required", "需要官方登录")
+        error = SeatMuxError("auth_required", "Official sign-in required")
         error.native_started = False
         raise error
 

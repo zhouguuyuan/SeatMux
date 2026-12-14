@@ -1,4 +1,4 @@
-"""由 FastAPI 事件循环管理的官方浏览器认证会话。"""
+"""Official browser authentication sessions managed by the FastAPI event loop."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ _DEFAULT_TIMEOUT = 600.0
 
 
 class _LoginAcpClient:
-    """仅用于官方ACP浏览器认证握手的最小客户端；不授予任何工具权限。"""
+    """Minimal client used only for the official ACP browser authentication handshake; grants no tool permissions."""
 
     async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
         return None
@@ -36,7 +36,7 @@ class _LoginAcpClient:
 
 
 class LoginSessions:
-    """统一管理当前 Web 服务的认证子进程、临时通道和租约。"""
+    """Manage authentication subprocesses, temporary channels, and leases for the current Web service."""
 
     def __init__(self, home: str | Path, *, timeout: float = _DEFAULT_TIMEOUT, quota_pool=None):
         self.quota_pool = quota_pool
@@ -67,7 +67,7 @@ class LoginSessions:
         spec = get_agent(account.agent)
         validate_browser_login(spec)
         if not account.enabled:
-            raise SeatMuxError("account_disabled", f"账号 {account.name} 已停用")
+            raise SeatMuxError("account_disabled", f"Account {account.name} is disabled")
         from seatmux.adapters.agy_isolation import validate_profile
         from seatmux.operations import protected_paths
 
@@ -79,7 +79,7 @@ class LoginSessions:
         return spec, argv, build_environment(spec, account), tuple(protected)
 
     def start(self, account: Account) -> dict:
-        """先预留认证租约，再运行固定官方命令；不接受任意输入。"""
+        """Reserve the authentication lease first, then run the fixed official command; arbitrary input is not accepted."""
         loop = asyncio.get_running_loop()
         store = Store(self.home)
         try:
@@ -95,7 +95,7 @@ class LoginSessions:
             "agent": spec.name,
             "status": "starting",
             "auth_url": None,
-            "message": "正在启动官方认证；SeatMux不会处理密码、token或OAuth code。",
+            "message": "Starting official authentication; SeatMux never handles passwords, tokens, or OAuth codes.",
             "login_hint": spec.login_hint,
             "login_url": spec.login_url or spec.install_url,
             "auth_verified": False,
@@ -142,10 +142,10 @@ class LoginSessions:
         try:
             return self._public(self.sessions[session_id])
         except KeyError:
-            raise SeatMuxError("login_not_found", "认证会话不存在或已从内存缓存移除") from None
+            raise SeatMuxError("login_not_found", "Authentication session does not exist or was evicted from the in-memory cache") from None
 
     def active(self, account: str) -> dict | None:
-        """按账号恢复当前认证，不创建第二个进程或占用第二份租约。"""
+        """Resume the account's current authentication without a second process or a second lease."""
         for session in reversed(self.sessions.values()):
             if session["account"] == account and session["status"] in {
                 "starting", "auth_url_available", "verifying",
@@ -165,14 +165,14 @@ class LoginSessions:
                     session.update(
                         status="auth_url_available",
                         auth_url=candidate,
-                        message="已取得官方认证地址；正在等待官方CLI结束。这不表示认证已成功。",
+                        message="Official authentication URL obtained; waiting for the official CLI to finish. This does not mean authentication succeeded.",
                     )
 
         while chunk := await stream.read(32768):
             remaining = _MAX_OUTPUT - len(data)
             overflow |= len(chunk) > remaining
             data.extend(chunk[:remaining])
-            # 只解析完整行，防止把分块输出的 query 前半段误当成完整授权地址。
+            # Parse only complete lines so the first half of a chunked query is never mistaken for a complete authorization URL.
             pending.extend(chunk)
             while b"\n" in pending:
                 line, _, rest = pending.partition(b"\n")
@@ -184,7 +184,7 @@ class LoginSessions:
         return bytes(data), overflow
 
     async def _kill(self, process: asyncio.subprocess.Process) -> None:
-        # 父进程已退出时也要回收仍持有输出管道的服务子孙。
+        # Reap service descendants still holding the output pipe even after the parent exits.
         await terminate_process(process, grace=0.3)
 
     async def _run(self, session, lease, spec, argv, env, cwd=None):
@@ -207,13 +207,13 @@ class LoginSessions:
                     umask=0o077,
                 )
             except OSError as exc:
-                session.update(status="failed", message=f"无法启动官方CLI：{redact(str(exc))}")
+                session.update(status="failed", message=f"Cannot start the official CLI: {redact(str(exc))}")
                 return
             self.processes[session_id] = process
             deadline = asyncio.get_running_loop().time() + self.timeout
             if is_acp:
                 if process.stdin is None or process.stdout is None:
-                    session.update(status="failed", message="官方ACP进程没有可用的标准输入输出。")
+                    session.update(status="failed", message="Official ACP process has no usable standard input/output.")
                     return
                 stderr_task = asyncio.create_task(self._read_stream(process.stderr))
                 connection = acp.connect_to_agent(_LoginAcpClient(), process.stdin, process.stdout)
@@ -230,7 +230,7 @@ class LoginSessions:
                     )
                     methods = {method.id for method in (initialized.auth_methods or [])}
                     if "oauth-personal" not in methods:
-                        raise SeatMuxError("auth_mode_unverified", "官方ACP未提供个人OAuth认证方法。")
+                        raise SeatMuxError("auth_mode_unverified", "Official ACP offered no personal OAuth authentication method.")
                     await connection.authenticate("oauth-personal")
 
                 auth_task = asyncio.create_task(_authenticate(), name=f"seatmux.login.acp.{session_id}")
@@ -240,7 +240,7 @@ class LoginSessions:
                         session.update(
                             status="auth_url_available",
                             auth_url=candidate,
-                            message="已取得官方认证地址；正在等待官方CLI结束。这不表示认证已成功。",
+                            message="Official authentication URL obtained; waiting for the official CLI to finish. This does not mean authentication succeeded.",
                         )
                     remaining = deadline - asyncio.get_running_loop().time()
                     if remaining <= 0:
@@ -249,7 +249,7 @@ class LoginSessions:
                         await self._kill(process)
                         session.update(
                             status="timed_out",
-                            message="官方认证等待超时；已回收自有进程组，认证状态未核实。",
+                            message="Timed out waiting for official authentication; owned process group reaped, authentication state unverified.",
                         )
                         break
                     await asyncio.wait({auth_task}, timeout=min(remaining, 0.1))
@@ -261,12 +261,12 @@ class LoginSessions:
                     if exc is not None:
                         session.update(
                             status="failed",
-                            message=f"官方ACP个人OAuth失败：{redact(str(exc))}",
+                            message=f"Official ACP personal OAuth failed: {redact(str(exc))}",
                         )
                     else:
                         session.update(
                             status="completed",
-                            message="官方ACP个人OAuth认证回执成功；正在核验登录态。",
+                            message="Official ACP personal OAuth acknowledged; verifying sign-in state.",
                         )
                 if process.stdin is not None:
                     process.stdin.close()
@@ -285,7 +285,7 @@ class LoginSessions:
                 if stderr_task:
                     _stderr, stderr_overflow = await stderr_task
                     if stderr_overflow:
-                        session["message"] += " 输出已截断。"
+                        session["message"] += " Output truncated."
             else:
                 stdout_task = asyncio.create_task(
                     self._read_stream(process.stdout, session=session, spec=spec)
@@ -300,17 +300,17 @@ class LoginSessions:
                         session.update(
                             status="auth_url_available",
                             auth_url=candidate,
-                            message="已取得官方认证地址；正在等待官方CLI结束。这不表示认证已成功。",
+                            message="Official authentication URL obtained; waiting for the official CLI to finish. This does not mean authentication succeeded.",
                         )
                     remaining = deadline - asyncio.get_running_loop().time()
                     if remaining <= 0:
                         await self._kill(process)
                         session.update(
                             status="timed_out",
-                            message="官方认证等待超时；已回收自有进程组，认证状态未核实。",
+                            message="Timed out waiting for official authentication; owned process group reaped, authentication state unverified.",
                         )
                         break
-                    # wait不取消底层wait_task，也不会在短轮询超时边界吞掉用户取消。
+                    # wait does not cancel the underlying wait_task and never swallows a user cancel at a short polling timeout boundary.
                     await asyncio.wait({wait_task}, timeout=min(remaining, 0.1))
                 else:
                     code = process.returncode
@@ -320,30 +320,30 @@ class LoginSessions:
                     if code == 0:
                         session.update(
                             status="completed",
-                            message="官方CLI已退出；SeatMux未核实认证结果，也未写入登录历史。",
+                            message="Official CLI exited; SeatMux did not verify the authentication result or write sign-in history.",
                         )
                     else:
                         session.update(
                             status="failed",
-                            message=f"官方CLI退出码 {code}；认证状态未核实。",
+                            message=f"Official CLI exit code {code}; authentication state unverified.",
                         )
-                # 先回收所有子孙，再等待输出 EOF，避免父进程正常退出后管道永不关闭。
+                # Reap all descendants before waiting for output EOF so the pipe cannot stay open after the parent exits normally.
                 await self._kill(process)
                 session["native_exit_code"] = process.returncode
                 if stdout_task and stderr_task:
                     _stdout, stdout_overflow = await stdout_task
                     _stderr, stderr_overflow = await stderr_task
                     if stdout_overflow or stderr_overflow:
-                        session["message"] += " 输出已截断。"
+                        session["message"] += " Output truncated."
             if session["status"] == "completed":
-                # 官方登录已结束且子孙已回收，释放认证租约后才能取得检查租约。
+                # Official sign-in has ended and descendants are reaped; release the authentication lease before taking the check lease.
                 store = Store(self.home)
                 try:
                     store.release(lease)
                     lease = None
                     self.leases.pop(session_id, None)
                     session.update(status="verifying", auth_url=None,
-                                   message="官方CLI已结束，正在核验此账号登录态。")
+                                   message="Official CLI finished; verifying this account's sign-in state.")
                     verification = await verify_account(
                         store, session["account"], quota_pool=self.quota_pool,
                     )
@@ -351,13 +351,13 @@ class LoginSessions:
                     session.update(
                         status="completed", verification=verification, auth_verified=verified,
                         auth_url=None,
-                        message="官方登录态检查通过；真实生成和身份归属需另行验收。" if verified else
-                        "官方登录已结束，但登录态检查未通过；请查看账号检查结果。",
+                        message="Official sign-in check passed; real generation and identity ownership need separate acceptance." if verified else
+                        "Official sign-in ended, but the sign-in check failed; see the account check result.",
                     )
                 finally:
                     store.close()
         except asyncio.CancelledError:
-            session.update(status="cancelled", message="认证会话已取消；已回收自有进程组。", auth_url=None)
+            session.update(status="cancelled", message="Authentication session cancelled; owned process group reaped.", auth_url=None)
             if auth_task and not auth_task.done():
                 auth_task.cancel()
                 await asyncio.gather(auth_task, return_exceptions=True)
@@ -367,7 +367,7 @@ class LoginSessions:
                 session["native_exit_code"] = process.returncode
             raise
         except Exception as exc:
-            session.update(status="failed", message=f"认证会话失败：{redact(str(exc))}")
+            session.update(status="failed", message=f"Authentication session failed: {redact(str(exc))}")
         finally:
             if auth_task and not auth_task.done():
                 auth_task.cancel()
@@ -403,14 +403,14 @@ class LoginSessions:
             self._remember(session)
 
     async def cancel(self, session_id: str) -> dict:
-        self.get(session_id)  # 统一不存在时的错误；后续必须修改会话原记录。
+        self.get(session_id)  # Unify the not-found error; later code must modify the original session record.
         session = self.sessions[session_id]
         task = self.tasks.get(session_id)
         if task and not task.done():
             if not task.cancelling():
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-        # 首次调度前取消的任务不会进入 _run 的 finally，需要在此释放资源。
+        # A task cancelled before its first schedule never enters _run's finally, so resources are released here.
         if "finished_at" not in session:
             bridge = self.bridges.pop(session_id, None)
             if bridge is not None:
@@ -424,7 +424,7 @@ class LoginSessions:
                     store.close()
             session.update(
                 status="cancelled",
-                message="认证会话已取消；认证状态未核实。",
+                message="Authentication session cancelled; authentication state unverified.",
                 auth_url=None,
                 finished_at=time.time(),
             )

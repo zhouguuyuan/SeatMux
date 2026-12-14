@@ -1,4 +1,4 @@
-"""协议微基准：合成执行器，同样的事件/工具往返；不访问厂商、不证明模型生成速度。"""
+"""Protocol microbenchmark: a synthetic executor with the same event/tool round trips; it contacts no vendor and does not measure model generation speed."""
 from __future__ import annotations
 
 import argparse
@@ -22,7 +22,7 @@ async def synthetic(store, initial, reader, emit, *, receive_command=None, **kwa
         emit({"type": "tool", "id": str(index), "name": "echo", "input": {"value": index}})
         command = await receive_command() if receive_command else json.loads(await reader.readline())
         if command != {"type": "tool_result", "id": str(index), "content": "synthetic"}:
-            raise ValueError("合成基准工具结果不一致")
+            raise ValueError("synthetic benchmark tool results do not match")
     return RunResult(agent="synthetic", account="synthetic", status="success", response="synthetic")
 
 
@@ -123,7 +123,7 @@ def main():
         finally:
             store.close()
     if not 1 <= args.samples <= 30 or not 1 <= args.rounds <= 100 or not 1 <= args.text_bytes <= 65536:
-        parser.error("samples=1–30、rounds=1–100、text-bytes=1–65536")
+        parser.error("samples=1–30, rounds=1–100, text-bytes=1–65536")
     print(json.dumps(asyncio.run(benchmark(args)), ensure_ascii=False, indent=2))
     return 0
 

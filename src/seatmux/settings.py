@@ -1,4 +1,4 @@
-"""服务、CLI 与检查任务共用的非秘密配置。"""
+"""Non-secret settings shared by the service, CLI, and check tasks."""
 
 import json
 import math
@@ -30,16 +30,16 @@ def read_settings(home):
 def update_settings(home, changes):
     for key, value in changes.items():
         if key not in DEFAULT_SETTINGS:
-            raise SeatMuxError("invalid_setting", f"未知设置：{key}")
+            raise SeatMuxError("invalid_setting", f"Unknown setting: {key}")
         if key == "quota_transport":
             if not isinstance(value, str) or value not in {"auto", "cli"}:
-                raise SeatMuxError("invalid_setting", "quota_transport必须为auto或cli")
+                raise SeatMuxError("invalid_setting", "quota_transport must be auto or cli")
             continue
         minimum = 0 if key.endswith("queue_limit") else 1
         valid = (type(value) in (int, float) and math.isfinite(value)
                  if key == "health_interval" else type(value) is int)
         if not valid or value < minimum:
-            raise SeatMuxError("invalid_setting", f"{key}必须是大于等于{minimum}的有效数值")
+            raise SeatMuxError("invalid_setting", f"{key} must be a valid number greater than or equal to {minimum}")
     store = Store(home)
     try:
         with store.transaction() as db:

@@ -1,4 +1,4 @@
-"""深查确认的配额、核验时间戳和 ACP 回执边界；全部使用合成状态。"""
+"""Regression coverage for quota, verification timestamps, and ACP acknowledgement boundaries using synthetic state."""
 import asyncio
 import threading
 from types import SimpleNamespace
@@ -39,7 +39,7 @@ async def test_coalesced_group_failures_keep_original_error_and_update_both_cach
         calls += 1
         entered.set()
         await release.wait()
-        raise SeatMuxError("profile_missing", "合成缺失profile")
+        raise SeatMuxError("profile_missing", "Synthetic missing profile")
 
     monkeypatch.setattr(operations, "query_quota", query)
     pool = operations.QuotaPool(store.home)
@@ -112,7 +112,7 @@ async def test_missing_configuration_ack_is_explicitly_unsupported_not_type_erro
         async def set_config_option(self, *args):
             return ack
 
-    with pytest.raises(_ModelUnsupported, match="未确认"):
+    with pytest.raises(_ModelUnsupported, match="not confirmed"):
         await _configure_model(Connection(), session, "gemini-4-hydrogen-medium", "antigravity")
 
 

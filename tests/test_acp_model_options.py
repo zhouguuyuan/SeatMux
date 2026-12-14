@@ -1,4 +1,4 @@
-"""官方ACP模型/思考级别拆分：必须声明两项并确认，不静默降级。"""
+"""Official ACP model/thought-level split requires both declared options and acknowledgements, without silent downgrade."""
 from types import SimpleNamespace as NS
 
 import pytest

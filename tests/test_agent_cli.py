@@ -36,7 +36,7 @@ def test_schema_is_read_only_and_derived_from_current_definitions(tmp_path, monk
     home = tmp_path / "not-created"
 
     def forbidden(*args, **kwargs):
-        pytest.fail("发现契约不应创建状态、探测 CLI 或启动进程")
+        pytest.fail("Discovery must not create state, probe CLIs, or start processes")
 
     monkeypatch.setattr(cli, "Store", forbidden)
     monkeypatch.setattr(cli, "detect_installations", forbidden)
@@ -107,7 +107,7 @@ def test_prompt_file_errors_are_actionable_inputs_not_tasks(tmp_path, monkeypatc
         path.write_bytes(b"\xff\xfe")
 
     async def forbidden(*args, **kwargs):
-        pytest.fail("非法文件不能派发业务任务")
+        pytest.fail("Invalid files must not dispatch business tasks")
 
     monkeypatch.setattr(cli, "run_request", forbidden)
     code = cli.main([
@@ -129,7 +129,7 @@ def test_prompt_file_errors_are_actionable_inputs_not_tasks(tmp_path, monkeypatc
 ])
 def test_bad_input_never_dispatches(tmp_path, monkeypatch, capsys, arguments, code):
     async def forbidden(*args, **kwargs):
-        pytest.fail("非法输入不能派发业务任务")
+        pytest.fail("Invalid input must not dispatch business tasks")
 
     monkeypatch.setattr(cli, "run_request", forbidden)
     returned = cli.main([
@@ -155,7 +155,7 @@ def test_preflight_error_has_hint_and_no_fake_native_facts(tmp_path):
 def test_execution_error_hint_preserves_result_and_diagnostics(tmp_path, monkeypatch, capsys):
     original = RunResult(
         agent="claude", account="one", status="permission_required", native_exit_code=17,
-        error={"code": "permission_required", "message": "官方拒绝", "detail": "original"},
+        error={"code": "permission_required", "message": "Official denial", "detail": "original"},
     )
 
     async def result(*args, **kwargs):
@@ -168,9 +168,9 @@ def test_execution_error_hint_preserves_result_and_diagnostics(tmp_path, monkeyp
     ])
     output = json.loads(capsys.readouterr().out)
     assert returned == 1 and output["native_exit_code"] == 17
-    assert output["error"]["message"] == "官方拒绝"
+    assert output["error"]["message"] == "Official denial"
     assert output["error"]["detail"] == "original"
-    assert "绕过" in output["error"]["hint"]
+    assert "bypass" in output["error"]["hint"]
     assert "hint" not in original.error
 
 
@@ -185,9 +185,9 @@ def test_guide_path_from_discovery_to_stdin_success_and_native_failure(tmp_path,
     process, accounts = invoke(home, "accounts", "list", "--agent", "cc")
     assert process.returncode == 0 and accounts[0]["name"] == account["name"]
     arguments = ["run", "--agent", "cc", "--account", account["name"], "--cwd", str(tmp_path)]
-    process, success = invoke(home, *arguments, input_text="一次 stdin 任务\n第二行")
+    process, success = invoke(home, *arguments, input_text="One stdin task\nSecond line")
     assert process.returncode == 0 and success["status"] == "success"
-    assert success["response"] == "一次 stdin 任务\n第二行"
+    assert success["response"] == "One stdin task\nSecond line"
     assert success["native_exit_code"] == 0
     process, failure = invoke(home, *arguments, "--json", input_text="FAIL_NATIVE")
     assert process.returncode == 1 and failure["status"] != "success"

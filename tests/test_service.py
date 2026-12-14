@@ -200,8 +200,8 @@ def test_autostart_reports_linger_and_requests_when_needed(
     enable_calls = [call for call in login_calls if call[1] == "enable-linger"]
     assert bool(enable_calls) is expect_enable
     output = capsys.readouterr().out
-    assert "用户登录自启" in output
-    assert "用户linger已启用" in output
+    assert "Enabled start on user login" in output
+    assert "User linger enabled" in output
 
 
 def test_update_refuses_dirty_source(monkeypatch, tmp_path):

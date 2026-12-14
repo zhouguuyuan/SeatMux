@@ -1,4 +1,4 @@
-"""单一SQLite状态源；不保存token、prompt或模型正文。"""
+"""Single SQLite state source; tokens, prompts, and model content are never stored."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ class Store:
         self.home = Path(home or default_home()).expanduser().absolute()
         self.home.mkdir(parents=True, mode=0o700, exist_ok=True)
         self.path = self.home / "state.sqlite3"
-        # 首次建库仍为0600；已有文件只交SQLite打开，避免裸close释放同进程的POSIX锁。
+        # A new database is still 0600; existing files are opened only by SQLite so a bare close cannot release this process's POSIX locks.
         try:
             fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
         except FileExistsError:
@@ -90,7 +90,7 @@ class Store:
             );
         """)
 
-        # 兼容旧数据库；串行检查，避免同时启动CLI/UI时重复ALTER。
+        # Compatible with old databases; checks are serialized so concurrent CLI/UI startup cannot repeat ALTER.
         with self.transaction() as db:
             columns = {row[1] for row in db.execute("PRAGMA table_info(accounts)")}
             if "label" not in columns:
@@ -120,18 +120,18 @@ class Store:
 
     def add_account(self, account: Account):
         if account.name == "auto":
-            raise SeatMuxError("invalid_account_name", "auto是选号保留字，不能用作账号名")
+            raise SeatMuxError("invalid_account_name", "auto is reserved for account selection and cannot be an account name")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", account.name):
-            raise SeatMuxError("invalid_account_name", "账号名仅允许1–64个字母数字、_、-、.")
+            raise SeatMuxError("invalid_account_name", "Account names allow only 1–64 letters, digits, _, -, and .")
         validate_parallel_limit(account)
         if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) for name in account.allowed_env):
             raise SeatMuxError(
-                "invalid_env_reference", "--allow-env只接受变量名，不能传NAME=VALUE或秘密值"
+                "invalid_env_reference", "--allow-env accepts only variable names, not NAME=VALUE or secret values"
             )
         if account.mode not in {"current", "managed"}:
-            raise SeatMuxError("invalid_account_mode", "账号模式必须是current或managed")
+            raise SeatMuxError("invalid_account_mode", "Account mode must be current or managed")
         if account.mode == "managed" and not account.profile:
-            raise SeatMuxError("profile_required", "独立账号需要profile路径")
+            raise SeatMuxError("profile_required", "An independent account requires a profile path")
         try:
             with self.transaction() as db:
                 db.execute(
@@ -156,7 +156,7 @@ class Store:
         except sqlite3.IntegrityError:
             raise SeatMuxError(
                 "account_conflict",
-                "账号名或原生profile已存在，或该Agent已有current账号；不能把同一默认会话登记多次",
+                "The account name or native profile already exists, or this agent already has a current account; the same default session cannot be registered twice",
             ) from None
 
     @staticmethod
@@ -184,7 +184,7 @@ class Store:
     def account(self, name: str) -> Account:
         row = self.db.execute("SELECT * FROM accounts WHERE name=?", (name,)).fetchone()
         if not row:
-            raise SeatMuxError("account_not_found", f"账号 {name!r} 未登记")
+            raise SeatMuxError("account_not_found", f"Account {name!r} is not registered")
         return self._account(row)
 
     def set_enabled(self, name: str, enabled: bool):
@@ -193,7 +193,7 @@ class Store:
     @staticmethod
     def clean_label(label: str) -> str:
         if not isinstance(label, str) or len(label) > 120 or any(ord(c) < 32 for c in label):
-            raise SeatMuxError("invalid_label", "友好名称最多120个字符，不允许控制字符")
+            raise SeatMuxError("invalid_label", "Display names allow at most 120 characters and no control characters")
         return label.strip()
 
     def update_account(self, name: str, *, label=None, enabled=None, max_parallel=None):
@@ -208,7 +208,7 @@ class Store:
                 )
             if enabled is not None:
                 if not isinstance(enabled, bool):
-                    raise SeatMuxError("invalid_enabled", "enabled必须是布尔值")
+                    raise SeatMuxError("invalid_enabled", "enabled must be a boolean")
                 db.execute("UPDATE accounts SET enabled=?,auth_epoch=auth_epoch+1 WHERE name=?",
                            (int(enabled), name))
         return self.account(name)
@@ -218,8 +218,8 @@ class Store:
             self.account(name)
             self._reap(db)
             if db.execute("SELECT 1 FROM leases WHERE account=?", (name,)).fetchone():
-                raise SeatMuxError("account_busy", "账号正在使用，不能移除登记")
-            # FK删除关联配额；保留历史摘要和所有官方凭证文件。
+                raise SeatMuxError("account_busy", "Account is in use and cannot be removed")
+            # The FK deletes related quota; history summaries and all official credential files are kept.
             db.execute("DELETE FROM accounts WHERE name=?", (name,))
 
     def inflight(self) -> dict[str, int]:
@@ -233,7 +233,7 @@ class Store:
     def auth_epoch(self, name):
         row = self.db.execute("SELECT auth_epoch FROM accounts WHERE name=?", (name,)).fetchone()
         if row is None:
-            raise SeatMuxError("account_not_found", "账号已移除")
+            raise SeatMuxError("account_not_found", "Account was removed")
         return row[0]
 
     def invalidate_auth(self, name):
@@ -278,7 +278,7 @@ class Store:
             if not self._current_epoch(name, epoch):
                 return False
             previous = self.verification(name)
-            # 登录失效标记或更新的检查，不能被较早开始的探测覆盖。
+            # A sign-in invalidation mark or newer check cannot be overwritten by an earlier probe.
             prev_at = previous.get("checked_at") if previous else None
             new_at = data.get("checked_at")
             if prev_at is not None and (new_at is None or prev_at > new_at):
@@ -331,7 +331,7 @@ class Store:
                     "SELECT COUNT(*),COALESCE(MAX(exclusive),0),"
                     "COALESCE(SUM(purpose='run'),0) FROM leases WHERE account=?", (account.name,)
                 ).fetchone()
-                # 旧调用的 auth-check 继续独占；显式 observe 的 agy 核验使用私有视图。
+                # Legacy auth-check callers stay exclusive; explicit observe agy verification uses a private view.
                 maintenance = group == "auth" or (group == "auth-check" and purpose != "observe")
                 if exclusive or (maintenance and count):
                     busy = True
@@ -354,20 +354,20 @@ class Store:
                 if requested != "auto":
                     account = self.account(requested)
                     if account.agent != agent:
-                        raise SeatMuxError("account_agent_mismatch", "账号不属于所选Agent")
+                        raise SeatMuxError("account_agent_mismatch", "Account does not belong to the selected agent")
                     if not account.enabled:
-                        raise SeatMuxError("account_disabled", "账号已停用")
+                        raise SeatMuxError("account_disabled", "Account is disabled")
                     if account.mode != "managed":
-                        raise SeatMuxError("oauth_profile_required", "旧current会话仅保留记录；请创建独立OAuth账号。")
+                        raise SeatMuxError("oauth_profile_required", "Legacy current sessions are kept for record only; create an independent OAuth account.")
                     if account.allowed_env:
-                        raise SeatMuxError("oauth_env_forbidden", "OAuth-only不接受认证环境放行。")
-                    raise SeatMuxError("account_busy", "账号已达到并发上限，请稍后重试")
+                        raise SeatMuxError("oauth_env_forbidden", "OAuth-only does not accept authentication environment overrides.")
+                    raise SeatMuxError("account_busy", "Account is at its concurrency limit; try again later")
                 if not require_quota and busy:
-                    raise SeatMuxError("account_busy", "启用账号处于维护或没有并发空位；尚未执行任务")
+                    raise SeatMuxError("account_busy", "Enabled accounts are under maintenance or have no free concurrency; no task was run")
                 raise SeatMuxError(
                     "no_eligible_account",
-                    "没有配额已知、未过期且有并发空位的账号；请检查账号与官方配额状态"
-                    if require_quota else "没有启用、隔离配置合法且有并发空位的账号；余额未知，不代表额度耗尽",
+                    "No account has known, unexpired quota and free concurrency; check accounts and official quota state"
+                    if require_quota else "No enabled account with valid isolation and free concurrency; balance unknown does not mean quota exhausted",
                 )
             account = min(candidates, key=lambda c: c[:4])[-1]
             lease = uuid.uuid4().hex
@@ -380,19 +380,19 @@ class Store:
         return account, lease
 
     def run_history(self, *, page=1, page_size=20, agent=None, account=None, status=None):
-        """只读最小运行摘要；不连接凭证或补造已丢弃的正文。"""
+        """Read only the minimal run summary; never join credentials or reconstruct discarded content."""
         if (
             type(page) is not int
             or type(page_size) is not int
             or not 1 <= page <= 1_000_000
             or not 1 <= page_size <= 100
         ):
-            raise SeatMuxError("invalid_pagination", "页码须为1–1000000，每页条数须为1–100")
+            raise SeatMuxError("invalid_pagination", "page must be 1–1000000 and page size 1–100")
         filters, values = [], []
         for column, value in (("agent", agent), ("account", account), ("status", status)):
             if value is not None:
                 if not isinstance(value, str) or not 1 <= len(value) <= 64:
-                    raise SeatMuxError("invalid_filter", "摘要筛选值须为1–64个字符")
+                    raise SeatMuxError("invalid_filter", "summary filter values must be 1–64 characters")
                 filters.append(f"{column}=?")
                 values.append(value)
         where = " WHERE " + " AND ".join(filters) if filters else ""

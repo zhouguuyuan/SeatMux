@@ -1,4 +1,4 @@
-"""历史与系统接口仅使用临时库，不读取真实账号或凭证。"""
+"""History and system APIs use temporary databases, never real accounts or credentials."""
 
 import json
 
@@ -56,7 +56,7 @@ def test_history_stable_pagination_filters_and_no_body(tmp_path):
 def test_history_bounds(tmp_path, kwargs):
     store = Store(tmp_path)
     try:
-        with pytest.raises(SeatMuxError, match="页码"):
+        with pytest.raises(SeatMuxError, match="page"):
             store.run_history(**kwargs)
     finally:
         store.close()
@@ -123,6 +123,6 @@ def test_history_and_system_api_are_loopback_bounded_and_minimal(tmp_path, monke
         assert system["security"]["credential_import"] is False
         assert system["security"]["response_persisted"] is False
         payload = json.dumps(system)
-        # 本机部署面板明确展示状态目录；认证内容及代理秘密仍不得输出。
+        # The local deployment panel exposes state paths, but must never expose authentication content or proxy secrets.
         assert "token" not in payload.lower()
         assert "synthetic-proxy-secret" not in payload and "proxy.invalid:7890/private" not in payload

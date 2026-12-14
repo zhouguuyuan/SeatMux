@@ -1,4 +1,4 @@
-"""无常驻服务的进程监督与环境隔离；不处理任何OAuth token文件。"""
+"""Process supervision and environment isolation without a resident service; never handles OAuth token files."""
 
 from __future__ import annotations
 
@@ -74,8 +74,8 @@ def build_environment(
 ) -> dict[str, str]:
     source = os.environ if parent is None else parent
     if account.allowed_env:
-        raise SeatMuxError("oauth_env_forbidden", "OAuth-only不接受认证环境放行；请创建独立OAuth登记。")
-    # 整个provider命名空间默认不继承，避免云平台选择、profile和bare模式绕过OAuth。
+        raise SeatMuxError("oauth_env_forbidden", "OAuth-only does not accept authentication environment overrides; create an independent OAuth registration.")
+    # The whole provider namespace is not inherited by default, so cloud-platform selection, profiles, and bare mode cannot bypass OAuth.
     env = {
         name: value
         for name, value in source.items()
@@ -89,13 +89,13 @@ def build_environment(
 
 
 def validate_oauth_config(spec: AgentSpec, account: Account, *, cwd=None) -> None:
-    """只检查普通配置中的认证选择器；不读任何凭据文件。"""
+    """Check only authentication selectors in ordinary configuration; never read credential files."""
     import json
     import tomllib
     from pathlib import Path
 
     if not account.profile:
-        raise SeatMuxError("oauth_profile_required", "OAuth-only需要独立profile。")
+        raise SeatMuxError("oauth_profile_required", "OAuth-only requires an independent profile.")
     root = Path(account.profile)
     paths = {
         "codex": ["config.toml"],
@@ -107,7 +107,7 @@ def validate_oauth_config(spec: AgentSpec, account: Account, *, cwd=None) -> Non
         configs.extend(parent / ".codex/config.toml" for parent in (workspace, *workspace.parents))
     for path in dict.fromkeys(configs):
         if any(p.is_symlink() for p in (path, *path.parents)):
-            raise SeatMuxError("oauth_config_conflict", "认证配置不能通过符号链接加载外部内容。")
+            raise SeatMuxError("oauth_config_conflict", "Authentication configuration cannot load external content through symbolic links.")
         if not path.exists():
             continue
         try:
@@ -117,7 +117,7 @@ def validate_oauth_config(spec: AgentSpec, account: Account, *, cwd=None) -> Non
             if not isinstance(data, dict):
                 raise ValueError("config type")
         except (OSError, ValueError):
-            raise SeatMuxError("oauth_config_conflict", "无法安全确认profile的普通认证配置。") from None
+            raise SeatMuxError("oauth_config_conflict", "Cannot safely confirm the profile's ordinary authentication configuration.") from None
         if spec.name == "codex":
             for key, value in data.items():
                 if key in {"forced_login_method", "model_provider", "cli_auth_credentials_store"}:
@@ -129,7 +129,7 @@ def validate_oauth_config(spec: AgentSpec, account: Account, *, cwd=None) -> Non
                         "auth", "token", "api_key", "provider", "base_url", "endpoint", "issuer",
                     ))
                 if conflict:
-                    raise SeatMuxError("oauth_config_conflict", "独立profile存在非官方OAuth认证/路由配置。")
+                    raise SeatMuxError("oauth_config_conflict", "The independent profile contains non-official OAuth authentication/routing configuration.")
         else:
             auth = data.get("auth", {})
             user = data.get("userSettings", {})
@@ -138,11 +138,11 @@ def validate_oauth_config(spec: AgentSpec, account: Account, *, cwd=None) -> Non
                     or data.get("modelProvider", "") != ""
                     or data.get("gcp") or user.get("enableAdc")
                     or data.get("useG1Credits")):
-                raise SeatMuxError("oauth_config_conflict", "agy仅支持个人OAuth；禁止API/ADC/Cloud和额外credits。")
+                raise SeatMuxError("oauth_config_conflict", "agy supports only personal OAuth; API/ADC/Cloud and extra credits are forbidden.")
 
 
 def official_command(spec: AgentSpec, account: Account, args, *, cwd=None) -> list[str]:
-    """固定认证策略；登录、核验和执行共用，不修改官方凭据。"""
+    """Fixed authentication policy shared by sign-in, verification, and execution; official credentials are never modified."""
     from seatmux.adapters.registry import resolve_executable
 
     validate_oauth_config(spec, account, cwd=cwd)
@@ -178,7 +178,7 @@ class ProcessResult:
 
 
 async def terminate_process(process: asyncio.subprocess.Process, grace: float = 0.3) -> str:
-    """回收自有进程组；返回实际信号操作与真实退出码共同证明的清理结果。"""
+    """Reap the owned process group; return the cleanup result proven by actual signal operations and real exit codes."""
     running = process.returncode is None
     sent_term = False
     try:
@@ -217,7 +217,7 @@ async def run_process(
     deadline: float | None = None,
 ) -> ProcessResult:
     if timeout <= 0 or max_output_bytes <= 0:
-        raise SeatMuxError("invalid_process_limits", "进程超时和输出上限必须为正数")
+        raise SeatMuxError("invalid_process_limits", "Process timeout and output limit must be positive")
     loop = asyncio.get_running_loop()
     deadline = min(loop.time() + timeout, deadline) if deadline is not None else loop.time() + timeout
     if loop.time() >= deadline:
@@ -237,7 +237,7 @@ async def run_process(
     except TimeoutError:
         return ProcessResult(status="timeout")
     except OSError as exc:
-        raise SeatMuxError("spawn_failed", f"无法启动官方CLI：{redact(str(exc))}", 69) from exc
+        raise SeatMuxError("spawn_failed", f"Cannot start the official CLI: {redact(str(exc))}", 69) from exc
     out, err = bytearray(), bytearray()
     total = 0
 
@@ -278,7 +278,7 @@ async def run_process(
         status = "output_limit"
     finally:
         async def cleanup():
-            # 即使leader正常退出，也不留下它派生的后台进程。
+            # Even when the leader exits normally, leave none of its background descendants behind.
             try:
                 await terminate_process(process)
             finally:

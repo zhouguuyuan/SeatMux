@@ -24,7 +24,7 @@ def test_legacy_database_migrates_without_changing_existing_profiles(tmp_path):
         assert store.account("old").label == ""
         assert store.account("old").mode == "current"
         assert store.db.execute("SELECT last_selected FROM accounts").fetchone()[0] == 123
-        assert store.update_account("old", label="原来的账号").name == "old"
+        assert store.update_account("old", label="Original account").name == "old"
         assert store.account("old").profile is None
     finally:
         store.close()
@@ -34,13 +34,13 @@ def test_incremental_accounts_have_no_seed_or_five_account_cap(tmp_path):
     store = Store(tmp_path / "state")
     try:
         assert store.accounts() == []
-        rows = [register_account(store, "codex", label=f"账号 {n}") for n in range(8)]
+        rows = [register_account(store, "codex", label=f"Account {n}") for n in range(8)]
         assert len(store.accounts()) == 8
         assert len({a.name for a in rows}) == 8
         original = rows[5]
-        changed = store.update_account(original.name, label="第六个 · 工作账号")
+        changed = store.update_account(original.name, label="Sixth · Work account")
         assert changed.profile == original.profile and changed.name == original.name
-        assert changed.label == "第六个 · 工作账号"
+        assert changed.label == "Sixth · Work account"
         store.set_enabled(original.name, False)
         assert not store.account(original.name).enabled
         assert store.account(original.name).label == changed.label

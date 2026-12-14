@@ -69,7 +69,7 @@ def redact(value: str) -> str:
         if parts.port:
             host = f'{host}:{parts.port}'
         auth = '***@' if parts.username or parts.password else ''
-        # 代理 URL 的 path/query/fragment 也可能携带认证值，只展示连接端点。
+        # Proxy URL paths, queries, and fragments may contain credentials; show only the connection endpoint.
         return urlunsplit((parts.scheme, auth + host, '', '', ''))
     except ValueError:
         return '***'
@@ -188,7 +188,7 @@ def _fetch_health(port: int, timeout: float = 2.0) -> dict[str, object]:
     with opener.open(f"http://127.0.0.1:{port}/api/health", timeout=timeout) as response:
         data = json.loads(response.read().decode("utf-8"))
     if not isinstance(data, dict) or data.get("status") != "ok" or data.get("app") != "seatmux":
-        raise ValueError("响应不是SeatMux健康检查")
+        raise ValueError("Response is not a SeatMux health check")
     return data
 
 
@@ -214,14 +214,14 @@ def checks(config: dict[str, object]) -> list[dict[str, object]]:
     if home.is_dir() and os.access(home, os.R_OK | os.W_OK):
         add("data_home", "ok", str(home))
     else:
-        add("data_home", "warn", f"{home} 不存在或不可读写（首次启动会创建）", f"mkdir -p {home}")
+        add("data_home", "warn", f"{home} is missing or not readable and writable (created on first start)", f"mkdir -p {home}")
     installed = installed_version()
     add("install", "ok" if installed else "warn",
-        f"{install_method()} {installed or '版本未知'}",
-        None if installed else "重新安装：./seatmux.sh install 或 uv tool install --force <来源>")
+        f"{install_method()} {installed or 'version unknown'}",
+        None if installed else "Reinstall: ./seatmux.sh install or uv tool install --force <source>")
     state: dict[str, object] | None = None
     if shutil.which("systemctl") is None:
-        add("service_manager", "warn", "未找到systemctl；只能使用前台模式",
+        add("service_manager", "warn", "systemctl not found; only foreground mode is available",
             f"{cli} --home {home} ui --port {port} --no-open")
     else:
         try:
@@ -231,42 +231,42 @@ def checks(config: dict[str, object]) -> list[dict[str, object]]:
     if state is not None:
         path = service.unit_path(unit)
         if not path.exists():
-            add("unit", "warn", f"{unit} 尚未生成", f"{cli} start --no-open")
+            add("unit", "warn", f"{unit} has not been generated", f"{cli} start --no-open")
         elif not state["owned"]:
-            add("unit", "fail", f"{path} 不是SeatMux生成的unit",
+            add("unit", "fail", f"{path} is not a SeatMux-generated unit",
                 f"{cli} start --adopt --home {home} --port {port} --no-open")
         else:
             add("unit", "ok", f"{unit} enabled={state['enabled']} active={state['active_state']}")
             if not state["enabled"]:
-                add("autostart", "warn", "未启用登录自启", f"{cli} autostart enable")
+                add("autostart", "warn", "Autostart at sign-in is disabled", f"{cli} autostart enable")
         if state["linger"] is False:
-            add("linger", "warn", "linger未启用：注销或无人登录时用户服务不运行（远程无头需要）", cmd["linger"])
+            add("linger", "warn", "Linger is disabled: user services stop after sign-out or without a login session (required for remote headless use)", cmd["linger"])
         elif state["linger"] is True:
-            add("linger", "ok", "已启用")
+            add("linger", "ok", "Enabled")
         baked = unit_environment(unit)
         current = proxy_environment()
         if baked is not None and baked != current:
             add("proxy", "warn",
-                f"unit代理变量{sorted(baked) or '无'}与当前shell{sorted(current) or '无'}不一致",
-                "在设置好代理的shell中执行 " + cmd["restart"] + "（重写unit并捕获代理）")
+                f"Unit proxy variables: {sorted(baked) or 'none'} differ from the current shell: {sorted(current) or 'none'} (mismatch)",
+                "In a shell with the intended proxy settings, run " + cmd["restart"] + " (rewrites the unit and captures proxy settings)")
         elif baked is not None:
-            add("proxy", "ok", f"unit代理变量：{sorted(baked) or '无'}")
+            add("proxy", "ok", f"Unit proxy variables: {sorted(baked) or 'none'}")
     active = bool(state and state["active"])
     try:
         data = _fetch_health(port)
         running = str(data.get("version"))
         if installed and running != installed:
-            add("health", "warn", f"运行版本{running}与已安装{installed}不一致", cmd["restart"])
+            add("health", "warn", f"Running version {running} differs from installed version {installed}", cmd["restart"])
         else:
             add("health", "ok", f"127.0.0.1:{port} pid={data.get('pid')} version={running}")
     except (OSError, ValueError) as exc:
         if active:
-            add("health", "fail", f"服务active但健康检查失败：{exc}", cmd["logs"])
+            add("health", "fail", f"Service is active but its health check failed: {exc}", cmd["logs"])
         elif _port_free(port):
-            add("health", "warn", f"127.0.0.1:{port} 未运行", f"{cli} start --no-open")
+            add("health", "warn", f"127.0.0.1:{port} is not running", f"{cli} start --no-open")
         else:
-            add("port", "fail", f"127.0.0.1:{port} 被非SeatMux进程占用",
-                f"ss -ltnp 'sport = :{port}'；或 {cli} restart --port <空闲端口> --no-open")
+            add("port", "fail", f"127.0.0.1:{port} is occupied by a process other than SeatMux",
+                f"ss -ltnp 'sport = :{port}'; or {cli} restart --port <free-port> --no-open")
     return rows
 
 
@@ -292,23 +292,23 @@ def _rollback(args) -> int:
     try:
         state = json.loads(_state_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        raise service.ServiceFailure("no_update_record", "没有可回滚的更新记录（只有经 seatmux update 的更新可回滚）", 2)
+        raise service.ServiceFailure("no_update_record", "No rollback record exists; only updates performed through seatmux update can be rolled back", 2)
     root = service._source_root()
     if root is None:
-        version = state.get("previous_version") or "<旧版本>"
-        print("uv tool/wheel 安装需按原来源重装旧版本，例如：", file=sys.stderr)
+        version = state.get("previous_version") or "<previous-version>"
+        print("For uv tool or wheel installations, reinstall the previous version from the original source, for example: ", file=sys.stderr)
         print(f"  uv tool install --force 'git+https://github.com/zhouguuyuan/SeatMux@v{version}'", file=sys.stderr)
-        print("  或 uv tool install --force /path/to/seatmux-<旧版本>.whl；随后 seatmux restart --no-open", file=sys.stderr)
+        print("  Or uv tool install --force /path/to/seatmux-<previous-version>.whl; then seatmux restart --no-open", file=sys.stderr)
         return 2
     rev = state.get("previous_rev")
     if not isinstance(rev, str) or not re.fullmatch(r"[0-9a-f]{7,64}", rev):
-        raise service.ServiceFailure("no_update_record", "更新记录缺少源码revision", 2)
+        raise service.ServiceFailure("no_update_record", "Update record is missing the source revision", 2)
     git, uv = shutil.which("git"), shutil.which("uv")
     if not git or not uv:
-        raise service.ServiceFailure("update_tools_missing", "源码回滚需要git和uv", 69)
+        raise service.ServiceFailure("update_tools_missing", "Source rollback requires git and uv", 69)
     dirty = service._run([git, "-C", str(root), "status", "--porcelain"])
     if dirty.returncode or dirty.stdout.strip():
-        raise service.ServiceFailure("source_dirty", "源码工作树有未提交修改；拒绝回滚", 2)
+        raise service.ServiceFailure("source_dirty", "Source worktree has uncommitted changes; rollback refused", 2)
     for argv in (
         [git, "-C", str(root), "reset", "--keep", rev],
         [uv, "sync", "--project", str(root), "--frozen", "--extra", "web", "--no-dev",
@@ -318,8 +318,8 @@ def _rollback(args) -> int:
         service._print_result(result)
         if result.returncode:
             return result.returncode
-    print(f"已回滚源码到 {rev[:12]}（{state.get('previous_version')}）；账号数据未改动。")
-    print("请显式重启生效：seatmux restart --no-open；再次 seatmux update 可前进到最新版本。")
+    print(f"Source rolled back to {rev[:12]} ({state.get('previous_version')}); account data is unchanged.")
+    print("Restart explicitly to apply: seatmux restart --no-open. Run seatmux update again to move to the latest version.")
     return 0
 
 
@@ -329,17 +329,17 @@ def _uninstall(args) -> int:
     path = service.unit_path(unit)
     cfg = service.config_path(unit)
     if path.exists() and not service._owns_unit(path):
-        raise service.ServiceFailure("unit_not_owned", f"拒绝删除非SeatMux unit：{path}", 2)
-    plan = [f"停止并禁用 {unit}" if path.exists() else f"{unit} 不存在，跳过 systemd 步骤",
-            f"删除 {path}" if path.exists() else None,
-            f"删除 {cfg}" if cfg.exists() else None]
-    print("卸载计划：\n  " + "\n  ".join(step for step in plan if step))
-    print(f"保留：账号数据 {config['home']}（含 profiles/ 官方登录态）与 *.seatmux-backup 文件")
+        raise service.ServiceFailure("unit_not_owned", f"Refusing to delete a unit not owned by SeatMux: {path}", 2)
+    plan = [f"Stop and disable {unit}" if path.exists() else f"{unit} is missing; skip systemd steps",
+            f"Delete {path}" if path.exists() else None,
+            f"Delete {cfg}" if cfg.exists() else None]
+    print("Uninstall plan: \n  " + "\n  ".join(step for step in plan if step))
+    print(f"Preserve account data: {config['home']} (including official sign-in state under profiles/) and *.seatmux-backup files")
     if not getattr(args, "yes", False):
-        print("未执行；确认后加 --yes", file=sys.stderr)
+        print("Not executed; add --yes after reviewing the plan", file=sys.stderr)
         return 2
     if path.exists() and not shutil.which("systemctl"):
-        raise service.ServiceFailure('manager_unavailable', '无法确认服务已停止；保留 unit 和配置。恢复 systemd 用户管理器后重试。', 2)
+        raise service.ServiceFailure('manager_unavailable', 'Cannot confirm that the service has stopped; unit and configuration preserved. Restore the systemd user manager and retry.', 2)
     if path.exists():
         for action in ("stop", "disable"):
             result = service._systemctl(action, unit)
@@ -352,10 +352,10 @@ def _uninstall(args) -> int:
             service._reload()
     cfg.unlink(missing_ok=True)
     method = install_method()
-    print("服务已卸载。程序本身：" + {
-        "source": f"删除源码目录 {service._source_root()} 即可",
+    print("Service uninstalled. To remove the program: " + {
+        "source": f"Delete the source directory {service._source_root()} to remove the source installation",
         "uv-tool": "uv tool uninstall seatmux",
-        "wheel": "在原虚拟环境执行 pip uninstall seatmux",
+        "wheel": "Run pip uninstall seatmux in the original virtual environment",
     }[method])
     return 0
 
@@ -379,30 +379,30 @@ def _tunnel(args) -> int:
     if args.json:
         print(json.dumps({"command": command, "url": f"http://127.0.0.1:{args.local_port or port}/"}))
     else:
-        print("在你的本地电脑上执行（服务仍只监听服务器 loopback）：")
+        print("Run on your local computer (the service still listens only on the server loopback address): ")
         print(f"  {command}")
-        print(f"然后在本地浏览器打开 http://127.0.0.1:{args.local_port or port}/")
+        print(f"Then open in your local browser: http://127.0.0.1:{args.local_port or port}/")
     return 0
 
 
 def configure_parser(subparsers) -> None:
     def common(parser):
         parser.add_argument("--home", type=Path, default=argparse.SUPPRESS)
-        parser.add_argument("--unit", default=argparse.SUPPRESS, help="多实例时指定unit名")
+        parser.add_argument("--unit", default=argparse.SUPPRESS, help="Select the unit name for a multi-instance installation")
 
-    tunnel = subparsers.add_parser("tunnel", help="打印远程无头访问的 ssh -L 隧道命令")
+    tunnel = subparsers.add_parser("tunnel", help="Print an ssh -L tunnel command for remote headless access")
     common(tunnel)
     tunnel.add_argument("--local-port", type=int)
-    tunnel.add_argument("--target", help="ssh目标，默认 当前用户@主机名")
+    tunnel.add_argument("--target", help="SSH destination; defaults to current-user@hostname")
     tunnel.add_argument("--json", action="store_true")
-    health = subparsers.add_parser("health", help="探测本机服务健康；健康退出码0，否则1")
+    health = subparsers.add_parser("health", help="Probe local service health; exit 0 when healthy, otherwise 1")
     common(health)
     health.add_argument("--port", type=int)
     health.add_argument("--timeout", type=float, default=2.0)
-    uninstall = subparsers.add_parser("uninstall", help="停止并删除自有 unit 与服务配置；保留账号数据")
+    uninstall = subparsers.add_parser("uninstall", help="Stop and remove the owned unit and service configuration; preserve account data")
     common(uninstall)
     uninstall.add_argument("--yes", action="store_true")
-    subparsers.add_parser("rollback", help="把源码安装回滚到上一次 update 之前的 revision")
+    subparsers.add_parser("rollback", help="Roll back a source installation to the revision before its last update")
 
 
 def handle(args) -> int:
@@ -410,5 +410,5 @@ def handle(args) -> int:
         return {"tunnel": _tunnel, "health": _health, "uninstall": _uninstall,
                 "rollback": _rollback}[args.command](args)
     except SeatMuxError as exc:
-        print(f"SeatMux：{exc.message}", file=sys.stderr)
+        print(f"SeatMux: {exc.message}", file=sys.stderr)
         return exc.exit_code

@@ -54,13 +54,13 @@ def unit_path(unit: str = DEFAULT_UNIT) -> Path:
 
 def _validate_unit(unit: str) -> str:
     if not isinstance(unit, str) or not _UNIT_RE.fullmatch(unit):
-        raise ServiceFailure("invalid_unit", "unit必须是安全的.service文件名", 2)
+        raise ServiceFailure("invalid_unit", "unit must be a safe .service file name", 2)
     return unit
 
 
 def _validate_port(port: int) -> int:
     if isinstance(port, bool) or not isinstance(port, int) or not _PORT_MIN <= port <= _PORT_MAX:
-        raise ServiceFailure("invalid_port", "systemd服务端口必须为1–65535", 2)
+        raise ServiceFailure("invalid_port", "systemd service port must be 1–65535", 2)
     return port
 
 
@@ -75,14 +75,14 @@ def _read_config(unit: str = DEFAULT_UNIT) -> dict[str, object]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise ServiceFailure("invalid_service_config", f"无法读取服务配置：{exc}") from exc
+        raise ServiceFailure("invalid_service_config", f"Cannot read service configuration: {exc}") from exc
     if not isinstance(data, dict):
-        raise ServiceFailure("invalid_service_config", "服务配置必须是JSON对象")
+        raise ServiceFailure("invalid_service_config", "Service configuration must be a JSON object")
     unit = _validate_unit(str(data.get("unit", unit)))
     home = data.get("home")
     port = data.get("port", 8765)
     if home is not None and not isinstance(home, str):
-        raise ServiceFailure("invalid_service_config", "service.json的home必须是路径")
+        raise ServiceFailure("invalid_service_config", "service.json home must be a path")
     _validate_port(port)
     return {"version": CONFIG_VERSION, "unit": unit, "home": home, "port": port}
 
@@ -229,7 +229,7 @@ def _write_unit(config: dict[str, object], *, adopt: bool = False) -> tuple[Path
         if not adopt:
             raise ServiceFailure(
                 "unit_not_owned",
-                f"拒绝覆盖已有非SeatMux unit {path}；如确认接管请同时提供--adopt、--home和--port",
+                f"Refusing to overwrite existing non-SeatMux unit {path}; to take it over, pass --adopt, --home, and --port together",
                 2,
             )
         backup = _backup_unit(path)
@@ -255,15 +255,15 @@ def _run(argv: list[str], *, env: dict[str, str] | None = None) -> subprocess.Co
             check=False,
         )
     except FileNotFoundError as exc:
-        raise ServiceFailure("systemd_unavailable", "未找到systemd用户管理器；请使用 seatmux ui", 69) from exc
+        raise ServiceFailure("systemd_unavailable", "systemd user manager not found; use seatmux ui", 69) from exc
     except OSError as exc:
-        raise ServiceFailure("service_command_failed", f"执行服务命令失败：{exc}") from exc
+        raise ServiceFailure("service_command_failed", f"Service command failed: {exc}") from exc
 
 
 def _systemd_required() -> str:
     binary = _which("systemctl")
     if not binary:
-        raise ServiceFailure("systemd_unavailable", "未找到systemd用户管理器；请使用 seatmux ui", 69)
+        raise ServiceFailure("systemd_unavailable", "systemd user manager not found; use seatmux ui", 69)
     return binary
 
 
@@ -273,7 +273,7 @@ def _systemctl(*arguments: str) -> subprocess.CompletedProcess[str]:
         phrase in result.stderr.lower()
         for phrase in ("failed to connect to bus", "no medium found", "no such file or directory")
     ):
-        raise ServiceFailure("systemd_unavailable", "systemd用户管理器不可用；请使用 seatmux ui", 69)
+        raise ServiceFailure("systemd_unavailable", "systemd user manager unavailable; use seatmux ui", 69)
     return result
 
 
@@ -289,7 +289,7 @@ def _require_success(result: subprocess.CompletedProcess[str], action: str) -> N
         _print_result(result)
         raise ServiceFailure(
             "service_command_failed",
-            f"systemd{action}失败（退出码{result.returncode}）",
+            f"systemd {action} failed (exit code {result.returncode})",
             result.returncode,
         )
 
@@ -301,9 +301,9 @@ def _reload() -> None:
 def _unit_owned_or_fail(config: dict[str, object]) -> Path:
     path = unit_path(str(config["unit"]))
     if not path.exists():
-        raise ServiceFailure("unit_not_found", f"SeatMux unit不存在：{path}；请先运行 seatmux start")
+        raise ServiceFailure("unit_not_found", f"SeatMux unit does not exist: {path}; run seatmux start first")
     if not _owns_unit(path):
-        raise ServiceFailure("unit_not_owned", f"拒绝操作非SeatMux unit：{path}", 2)
+        raise ServiceFailure("unit_not_owned", f"Refusing to operate on non-SeatMux unit: {path}", 2)
     return path
 
 
@@ -345,16 +345,16 @@ def _health(port: int, pid: int, timeout: float = 0.8) -> dict[str, object]:
         with opener.open(url, timeout=timeout) as response:
             data = json.loads(response.read().decode("utf-8"))
     except (OSError, ValueError, urllib.error.URLError) as exc:
-        raise ServiceFailure("service_not_ready", f"服务未通过健康检查：{exc}") from exc
+        raise ServiceFailure("service_not_ready", f"Service failed the health check: {exc}") from exc
     if not isinstance(data, dict) or data.get("status") != "ok" or data.get("app") != "seatmux":
-        raise ServiceFailure("service_not_ready", "健康检查返回了无效的SeatMux响应")
+        raise ServiceFailure("service_not_ready", "Health check returned an invalid SeatMux response")
     try:
         health_pid = int(data["pid"])
     except (KeyError, TypeError, ValueError) as exc:
-        raise ServiceFailure("service_not_ready", "健康检查缺少有效pid") from exc
+        raise ServiceFailure("service_not_ready", "Health check lacks a valid pid") from exc
     if not pid or health_pid != pid:
         raise ServiceFailure(
-            "service_not_ready", f"健康检查pid {health_pid}与systemd MainPID {pid}不一致"
+            "service_not_ready", f"Health check pid {health_pid} does not match systemd MainPID {pid}"
         )
     return data
 
@@ -372,10 +372,10 @@ def _wait_ready(config: dict[str, object], timeout: float = 12.0) -> dict[str, o
         else:
             last = ServiceFailure(
                 "service_not_ready",
-                f"服务状态为{values.get('ActiveState', 'unknown')}/{values.get('SubState', 'unknown')}",
+                f"Service state is {values.get('ActiveState', 'unknown')}/{values.get('SubState', 'unknown')}",
             )
         time.sleep(0.15)
-    raise ServiceFailure("service_not_ready", f"服务启动后未就绪：{last or '超时'}")
+    raise ServiceFailure("service_not_ready", f"Service not ready after start: {last or 'timed out'}")
 
 
 def _open(config: dict[str, object]) -> bool:
@@ -401,7 +401,7 @@ def _status(config: dict[str, object]) -> dict[str, object]:
         "state_home_ok": state_ok,
     }
     if not state_ok:
-        row["state_home_error"] = "状态目录不存在或不可读写"
+        row["state_home_error"] = "State directory does not exist or is not readable and writable"
     from seatmux import deploy
 
     row["install_method"] = deploy.install_method()
@@ -434,7 +434,7 @@ def _ensure_adopt_arguments(args) -> None:
         getattr(args, "home", None) is None or getattr(args, "port", None) is None
     ):
         raise ServiceFailure(
-            "adopt_requires_explicit_config", "--adopt必须同时明确提供--home和--port", 2
+            "adopt_requires_explicit_config", "--adopt requires explicit --home and --port", 2
         )
 
 
@@ -446,7 +446,7 @@ def _start(args, *, restart: bool = False) -> int:
         if other.get('unit') != config['unit'] and (
             _normal_home(str(other['home'])) == config['home'] or other.get('port') == config['port']
         ):
-            raise ServiceFailure('instance_conflict', '其他实例已登记相同端口或状态目录；使用不同 --home 和 --port', 2)
+            raise ServiceFailure('instance_conflict', 'Another instance already registered the same port or state directory; use a different --home and --port', 2)
     _systemd_required()
     path = unit_path(str(config["unit"]))
     was_active = False
@@ -460,20 +460,20 @@ def _start(args, *, restart: bool = False) -> int:
             _normal_home(old_home) != config["home"] or old_port != config["port"]
         ):
             raise ServiceFailure(
-                "active_config_change", "服务正在运行；参数变更请使用 seatmux restart", 2
+                "active_config_change", "Service is running; use seatmux restart to change parameters", 2
             )
         try:
             _wait_ready(config)
         except ServiceFailure as exc:
             print(exc.message, file=sys.stderr)
             return exc.exit_code
-        print(f"SeatMux服务已在运行：{path}")
+        print(f"SeatMux service is already running: {path}")
         if not getattr(args, "no_open", False):
             url = f"http://127.0.0.1:{config['port']}/"
             if _open(config):
-                print(f"已请求打开：{url}")
+                print(f"Requested to open: {url}")
             else:
-                print(f"未能自动打开浏览器，请访问：{url}", file=sys.stderr)
+                print(f"Could not open a browser automatically; visit: {url}", file=sys.stderr)
         return 0
     path, backup = _write_unit(config, adopt=getattr(args, "adopt", False))
     _write_config(config)
@@ -489,14 +489,14 @@ def _start(args, *, restart: bool = False) -> int:
         print(exc.message, file=sys.stderr)
         return exc.exit_code
     if backup:
-        print(f"已备份并接管原unit：{backup}")
-    print(f"SeatMux服务已{('重启' if restart else '启动')}：{path}")
+        print(f"Backed up and took over the original unit: {backup}")
+    print(f"SeatMux service {('restarted' if restart else 'started')}: {path}")
     if not getattr(args, "no_open", False):
         url = f"http://127.0.0.1:{config['port']}/"
         if _open(config):
-            print(f"已请求打开：{url}")
+            print(f"Requested to open: {url}")
         else:
-            print(f"未能自动打开浏览器，请访问：{url}", file=sys.stderr)
+            print(f"Could not open a browser automatically; visit: {url}", file=sys.stderr)
     return 0
 
 
@@ -514,7 +514,7 @@ def _logs(args) -> int:
     _systemd_required()
     journalctl = _which("journalctl")
     if not journalctl:
-        raise ServiceFailure("systemd_unavailable", "未找到journalctl；请使用 seatmux ui", 69)
+        raise ServiceFailure("systemd_unavailable", "journalctl not found; use seatmux ui", 69)
     command = [journalctl, "--user", "-u", str(config["unit"]), "--no-pager", "-n", "100"]
     if getattr(args, "follow", False):
         command.append("-f")
@@ -523,9 +523,9 @@ def _logs(args) -> int:
     except KeyboardInterrupt:
         return 130
     except FileNotFoundError as exc:
-        raise ServiceFailure("systemd_unavailable", "未找到journalctl；请使用 seatmux ui", 69) from exc
+        raise ServiceFailure("systemd_unavailable", "journalctl not found; use seatmux ui", 69) from exc
     except OSError as exc:
-        raise ServiceFailure("service_command_failed", f"执行日志命令失败：{exc}") from exc
+        raise ServiceFailure("service_command_failed", f"Log command failed: {exc}") from exc
 
 
 def _open_running(args) -> int:
@@ -534,13 +534,13 @@ def _open_running(args) -> int:
     try:
         _wait_ready(config, timeout=1.5)
     except ServiceFailure as exc:
-        print(f"服务未运行或不是SeatMux实例：{exc.message}；请先运行 seatmux start", file=sys.stderr)
+        print(f"Service is not running or is not a SeatMux instance: {exc.message}; run seatmux start first", file=sys.stderr)
         return exc.exit_code
     url = f"http://127.0.0.1:{config['port']}/"
     if _open(config):
-        print(f"已请求打开：{url}")
+        print(f"Requested to open: {url}")
     else:
-        print(f"未能自动打开浏览器，请访问：{url}", file=sys.stderr)
+        print(f"Could not open a browser automatically; visit: {url}", file=sys.stderr)
     return 0
 
 
@@ -574,7 +574,7 @@ def _autostart(args) -> int:
                 linger = linger_result.stdout.strip().lower() == "yes"
         if getattr(args, "linger", False):
             if not loginctl:
-                print("未找到loginctl，无法设置linger", file=sys.stderr)
+                print("loginctl not found; cannot set linger", file=sys.stderr)
                 return 69
             if linger is not True:
                 result = _run(
@@ -584,19 +584,19 @@ def _autostart(args) -> int:
                     _print_result(result)
                     return result.returncode
                 linger = True
-        print(f"已启用用户登录自启：{unit.name}")
+        print(f"Enabled start on user login: {unit.name}")
         if linger is True:
-            print("用户linger已启用：未登录时也可运行用户服务管理器；不保证整机重启后的启动结果。")
+            print("User linger enabled: the user service manager can run without a login session; startup after a full machine reboot is not guaranteed.")
         elif linger is False:
-            print("用户linger未启用：该服务将在用户登录时启动，不保证整机重启后的启动结果。")
+            print("User linger not enabled: the service starts when the user logs in; startup after a full machine reboot is not guaranteed.")
         else:
-            print("无法查询用户linger状态；已启用登录自启，不保证整机重启后的启动结果。")
+            print("Cannot query user linger state; start on login is enabled, but startup after a full machine reboot is not guaranteed.")
         return 0
     if action == "disable":
         result = _systemctl("disable", str(config["unit"]))
         _print_result(result)
         return result.returncode
-    raise ServiceFailure("invalid_arguments", "autostart需要enable、disable或status", 2)
+    raise ServiceFailure("invalid_arguments", "autostart requires enable, disable, or status", 2)
 
 
 def _source_root() -> Path | None:
@@ -612,13 +612,13 @@ def _update(args) -> int:
         git = _which("git")
         uv = _which("uv")
         if not git or not uv:
-            raise ServiceFailure("update_tools_missing", "源码更新需要git和uv", 69)
+            raise ServiceFailure("update_tools_missing", "Source update requires git and uv", 69)
         dirty = _run([git, "-C", str(root), "status", "--porcelain"])
         if dirty.returncode:
             _print_result(dirty)
             return dirty.returncode
         if dirty.stdout.strip():
-            raise ServiceFailure("source_dirty", "源码工作树有未提交修改；请先提交或清理后再更新", 2)
+            raise ServiceFailure("source_dirty", "The source working tree has uncommitted changes; commit or clean them before updating", 2)
         head = _run([git, "-C", str(root), "rev-parse", "HEAD"])
         from seatmux import deploy
 
@@ -655,7 +655,7 @@ def _update(args) -> int:
     else:
         uv = _which("uv")
         if not uv:
-            raise ServiceFailure("update_tools_missing", "uv不可用；无法更新uv工具安装", 69)
+            raise ServiceFailure("update_tools_missing", "uv unavailable; cannot update the uv tool installation", 69)
         from seatmux import deploy
 
         before = deploy.installed_version()
@@ -665,8 +665,8 @@ def _update(args) -> int:
             return result.returncode
         if deploy.installed_version() != before:
             deploy.record_update(None, before)
-    print(f"版本：{before} → {deploy.installed_version()}；回滚：seatmux rollback")
-    print("更新完成；不会自动重启服务，请明确运行 seatmux restart。")
+    print(f"Version: {before} → {deploy.installed_version()}; rollback: seatmux rollback")
+    print("Update complete; the service is not restarted automatically. Run seatmux restart explicitly.")
     return 0
 
 
@@ -676,7 +676,7 @@ def _status_command(args) -> int:
     if getattr(args, "json", False):
         print(json.dumps(row, ensure_ascii=False, allow_nan=False))
     else:
-        print(f"unit: {row['unit']} ({'SeatMux' if row['owned'] else '非SeatMux'})")
+        print(f"unit: {row['unit']} ({'SeatMux' if row['owned'] else 'non-SeatMux'})")
         print(f"active: {row['active_state']}/{row['sub_state']}")
         print(f"enabled: {'yes' if row['enabled'] else 'no'}")
         print(f"linger: {row['linger'] if row['linger'] is not None else 'unknown'}")
@@ -692,19 +692,19 @@ def _status_command(args) -> int:
 
 def configure_parser(subparsers) -> None:
     """Register service subcommands on the main parser's subparsers object."""
-    start_help = "启动本机SeatMux服务（不传子命令时由主入口默认执行）"
+    start_help = "Start the local SeatMux service (the default when no subcommand is given)"
     for name, help_text in (
         ("start", start_help),
-        ("stop", "停止本机SeatMux服务"),
-        ("restart", "重启本机SeatMux服务"),
-        ("status", "查看本机SeatMux服务状态"),
-        ("logs", "查看本机SeatMux服务日志"),
-        ("open", "打开已运行的本机SeatMux界面"),
-        ("update", "更新源码或uv工具安装"),
+        ("stop", "Stop the local SeatMux service"),
+        ("restart", "Restart the local SeatMux service"),
+        ("status", "Show local SeatMux service status"),
+        ("logs", "Show local SeatMux service logs"),
+        ("open", "Open the running local SeatMux console"),
+        ("update", "Update the source checkout or uv tool installation"),
     ):
         parser = subparsers.add_parser(name, help=help_text)
         parser.add_argument("--home", type=Path, default=argparse.SUPPRESS)
-        parser.add_argument("--unit", default=argparse.SUPPRESS, help="多实例：自有unit名，默认seatmux-local.service")
+        parser.add_argument("--unit", default=argparse.SUPPRESS, help="Multiple instances: owned unit name, default seatmux-local.service")
         if name in {"start", "restart"}:
             parser.add_argument("--port", type=int, default=None)
             parser.add_argument("--no-open", action="store_true")
@@ -713,11 +713,11 @@ def configure_parser(subparsers) -> None:
             parser.add_argument("--json", action="store_true")
         if name == "logs":
             parser.add_argument("-f", "--follow", action="store_true")
-    autostart = subparsers.add_parser("autostart", help="管理systemd用户登录自启")
+    autostart = subparsers.add_parser("autostart", help="Manage systemd start on user login")
     autostart.add_argument("autostart_action", choices=("enable", "disable", "status"))
     autostart.add_argument("--home", type=Path, default=argparse.SUPPRESS)
     autostart.add_argument("--unit", default=argparse.SUPPRESS)
-    autostart.add_argument("--linger", action="store_true", help="enable时请求loginctl enable-linger")
+    autostart.add_argument("--linger", action="store_true", help="With enable, request loginctl enable-linger")
 
 
 def handle(args) -> int:
@@ -740,7 +740,7 @@ def handle(args) -> int:
             return _autostart(args)
         if command == "update":
             return _update(args)
-        raise ServiceFailure("invalid_arguments", f"未知服务命令：{command}", 2)
+        raise ServiceFailure("invalid_arguments", f"Unknown service command: {command}", 2)
     except SeatMuxError as exc:
         if getattr(args, "command", None) == "status" and getattr(args, "json", False):
             print(
@@ -750,7 +750,7 @@ def handle(args) -> int:
                 )
             )
         else:
-            print(f"SeatMux服务：{exc.message}", file=sys.stderr)
+            print(f"SeatMux service: {exc.message}", file=sys.stderr)
         return exc.exit_code
 
 

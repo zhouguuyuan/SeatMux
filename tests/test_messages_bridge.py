@@ -1,4 +1,4 @@
-"""原生模型桥接不执行客户端工具；调用结果只能由持有者交回。"""
+"""Native model bridging never executes client tools; only the owner may return results."""
 import asyncio
 import json
 import sys
@@ -13,7 +13,7 @@ async def test_only_registered_mcp_transport_is_allowed_not_business_tools():
     from acp.schema import PermissionOption, ToolCall
     client = ModelClient(lambda event: None)
     client.relay_tools = {"mcp_seatmux_t0"}
-    options = [PermissionOption(option_id="once", name="仅一次", kind="allow_once")]
+    options = [PermissionOption(option_id="once", name="Allow once", kind="allow_once")]
     result = await client.request_permission("s", ToolCall(tool_call_id="x", name="mcp_seatmux_t0", title="relay"), options)
     assert result.outcome.outcome == "selected"
     assert not client.permission_required
@@ -39,16 +39,16 @@ async def test_denied_native_tool_diagnostic_omits_command_title_and_arguments()
 @pytest.mark.asyncio
 async def test_mcp_tool_roundtrip_preserves_name_arguments_and_error():
     events = []
-    relay = ToolRelay([{"name": "Read", "description": "读文件", "input_schema": {"type": "object"}}], events.append)
+    relay = ToolRelay([{"name": "Read", "description": "Read a file", "input_schema": {"type": "object"}}], events.append)
     task = asyncio.create_task(relay.call("t0", {"path": "a"}))
     await asyncio.sleep(0)
     call = events[0]
     assert call["type"] == "tool"
     assert call["name"] == "Read" and call["input"] == {"path": "a"}
-    relay.resolve({"id": call["id"], "content": "未授权", "is_error": True})
-    assert await task == {"content": [{"type": "text", "text": "未授权"}], "isError": True}
-    with pytest.raises(ValueError, match="未知"):
-        relay.resolve({"id": call["id"], "content": "重复"})
+    relay.resolve({"id": call["id"], "content": "Not authorized", "is_error": True})
+    assert await task == {"content": [{"type": "text", "text": "Not authorized"}], "isError": True}
+    with pytest.raises(ValueError, match="Unknown"):
+        relay.resolve({"id": call["id"], "content": "Duplicate"})
 
 
 @pytest.mark.asyncio
@@ -116,7 +116,7 @@ async def test_mcp_http_checks_token_and_returns_only_declared_tools():
 @pytest.mark.asyncio
 async def test_unknown_tool_is_not_dispatched_and_close_cancels_waiters():
     relay = ToolRelay([{"name": "Read", "input_schema": {}}], lambda e: None)
-    with pytest.raises(ValueError, match="未知"):
+    with pytest.raises(ValueError, match="Unknown"):
         await relay.call("shell", {})
     task = asyncio.create_task(relay.call("t0", {}))
     await asyncio.sleep(0)
@@ -129,23 +129,23 @@ async def test_unknown_tool_is_not_dispatched_and_close_cancels_waiters():
 @pytest.mark.parametrize(
     ("name", "title", "raw_input", "allowed"),
     [
-        # 正例：旧格式直接名称与 agy 1.5.26 惰性包装格式（空/非空业务参数）
+        # Positive cases: legacy direct names and agy 1.5.26 lazy wrappers with empty or nonempty arguments
         pytest.param("mcp_seatmux_t0", "relay", None, True, id="direct_registered"),
         pytest.param(
             "call_mcp_tool",
-            "调用工具",
+            "Call tool",
             {"ServerName": "seatmux", "ToolName": "t0", "Arguments": {}},
             True,
             id="lazy_empty_args",
         ),
         pytest.param(
             "call_mcp_tool",
-            "调用工具",
+            "Call tool",
             {"ServerName": "seatmux", "ToolName": "t0", "Arguments": {"path": "a", "limit": 1}},
             True,
             id="lazy_nonempty_args",
         ),
-        # 反例：其他服务器、未知工具、缺失或非法 raw_input
+        # Negative cases: other servers, unknown tools, missing or invalid raw_input
         pytest.param(
             "call_mcp_tool",
             "relay",
@@ -177,7 +177,7 @@ async def test_unknown_tool_is_not_dispatched_and_close_cancels_waiters():
             False,
             id="lazy_extra_key",
         ),
-        # 反例：错误大小写、错误字段类型、伪造标题、原生命令
+        # Negative cases: wrong case, invalid field types, forged titles, native commands
         pytest.param(
             "call_mcp_tool",
             "relay",
@@ -235,7 +235,7 @@ async def test_unknown_tool_is_not_dispatched_and_close_cancels_waiters():
             False,
             id="forged_title_other_tool",
         ),
-        pytest.param("shell", "执行命令", {"command": "ls"}, False, id="native_shell"),
+        pytest.param("shell", "Run command", {"command": "ls"}, False, id="native_shell"),
     ],
 )
 async def test_lazy_mcp_permission_mapping(name, title, raw_input, allowed):
@@ -244,11 +244,11 @@ async def test_lazy_mcp_permission_mapping(name, title, raw_input, allowed):
     events = []
     client = ModelClient(events.append)
     client.relay_tools = {"mcp_seatmux_t0"}
-    # 包含 allow_always/allow_once/reject_once，验证命中时只选 allow_once
+    # Offer allow_always/allow_once/reject_once; select only allow_once on a match
     options = [
-        PermissionOption(option_id="always", name="总是允许", kind="allow_always"),
-        PermissionOption(option_id="once", name="仅一次", kind="allow_once"),
-        PermissionOption(option_id="reject", name="拒绝", kind="reject_once"),
+        PermissionOption(option_id="always", name="Always allow", kind="allow_always"),
+        PermissionOption(option_id="once", name="Allow once", kind="allow_once"),
+        PermissionOption(option_id="reject", name="Deny", kind="reject_once"),
     ]
     tool_call = ToolCall(tool_call_id="tc-1", name=name, title=title, raw_input=raw_input)
     result = await client.request_permission("s", tool_call, options)
@@ -259,7 +259,7 @@ async def test_lazy_mcp_permission_mapping(name, title, raw_input, allowed):
     else:
         assert result.outcome.outcome != "selected"
         assert client.permission_required
-    # 权限选择本身不得 emit 或执行客户端业务工具
+    # Permission selection must not emit or execute client business tools
     assert events == []
 
 
@@ -281,10 +281,10 @@ async def test_registered_mcp_denied_when_allow_once_missing(name, raw_input):
     events = []
     client = ModelClient(events.append)
     client.relay_tools = {"mcp_seatmux_t0"}
-    # 只有 allow_always 与 reject_once、缺少 allow_once 时必须继续拒绝
+    # Continue to deny when only allow_always and reject_once exist without allow_once
     options = [
-        PermissionOption(option_id="always", name="总是允许", kind="allow_always"),
-        PermissionOption(option_id="reject", name="拒绝", kind="reject_once"),
+        PermissionOption(option_id="always", name="Always allow", kind="allow_always"),
+        PermissionOption(option_id="reject", name="Deny", kind="reject_once"),
     ]
     tool_call = ToolCall(tool_call_id="tc-no-once", name=name, title="relay", raw_input=raw_input)
     result = await client.request_permission("s", tool_call, options)
@@ -298,23 +298,23 @@ async def test_lazy_permission_does_not_execute_tool_and_relay_waits_for_result(
     from acp.schema import PermissionOption, ToolCall
 
     events = []
-    relay = ToolRelay([{"name": "Read", "description": "读文件", "input_schema": {"type": "object"}}], events.append)
+    relay = ToolRelay([{"name": "Read", "description": "Read a file", "input_schema": {"type": "object"}}], events.append)
     client = ModelClient(events.append)
     client.relay_tools = {"mcp_seatmux_" + name for name in relay.tools}
-    options = [PermissionOption(option_id="once", name="仅一次", kind="allow_once")]
+    options = [PermissionOption(option_id="once", name="Allow once", kind="allow_once")]
     tool_call = ToolCall(
         tool_call_id="tc-lazy-relay",
         name="call_mcp_tool",
-        title="调用工具",
+        title="Call tool",
         raw_input={"ServerName": "seatmux", "ToolName": "t0", "Arguments": {"path": "a"}},
     )
     result = await client.request_permission("s", tool_call, options)
     assert result.outcome.outcome == "selected"
     assert result.outcome.option_id == "once"
-    # 权限放行本身不得触发工具事件
+    # Permission approval alone must not trigger a tool event
     assert events == []
 
-    # 真正的中继调用仍需等待调用方交回 tool_result
+    # Actual relay calls must still wait for the caller tool_result
     task = asyncio.create_task(relay.call("t0", {"path": "a"}))
     await asyncio.sleep(0)
     assert len(events) == 1

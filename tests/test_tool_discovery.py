@@ -1,4 +1,4 @@
-"""惰性 MCP 工具无需原生文件访问即可发现，业务调用仍由调用方执行。"""
+"""Discover lazy MCP tools without native file access; business calls remain caller-executed."""
 import asyncio
 import copy
 import json
@@ -9,10 +9,10 @@ from acp.schema import PermissionOption, ToolCall
 from seatmux.messages import CATALOG_TOOL, DISPATCH_TOOL, ModelClient, ToolRelay
 
 TOOLS = [
-    {"name": "Read", "description": "读取调用方文件", "input_schema": {
+    {"name": "Read", "description": "Read caller-owned files", "input_schema": {
         "type": "object", "properties": {"file_path": {"type": "string"}},
         "required": ["file_path"]}},
-    {"name": "Bash", "description": "运行调用方命令", "input_schema": {
+    {"name": "Bash", "description": "Run caller-owned commands", "input_schema": {
         "type": "object", "properties": {"command": {"type": "string"}}}},
 ]
 
@@ -43,8 +43,8 @@ INVALID_CATALOGS = [
 
 @pytest.mark.parametrize("tools", INVALID_CATALOGS)
 def test_invalid_tool_catalog_is_rejected_without_emitting_or_opening_server(tools):
-    with pytest.raises(ValueError, match="工具"):
-        ToolRelay(tools, lambda event: pytest.fail("非法目录不应发送事件"))
+    with pytest.raises(ValueError, match="Tool"):
+        ToolRelay(tools, lambda event: pytest.fail("Invalid catalogs must not emit events"))
 
 
 @pytest.mark.asyncio
@@ -53,19 +53,19 @@ async def test_invalid_tool_catalog_fails_before_account_reservation_or_native_s
     from seatmux import messages
 
     async def forbidden(*args, **kwargs):
-        pytest.fail("非法工具目录不得占用账号或启动原生进程")
+        pytest.fail("Invalid tool catalogs must not acquire an account or start native processes")
 
     monkeypatch.setattr(messages, "reserve_request", forbidden)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", forbidden)
-    with pytest.raises(ValueError, match="工具"):
+    with pytest.raises(ValueError, match="Tool"):
         await messages.execute_model(None, {"model": "gemini-test", "prompt": "test", "tools": tools},
-            asyncio.StreamReader(), lambda event: pytest.fail("非法目录不应发送事件"))
+            asyncio.StreamReader(), lambda event: pytest.fail("Invalid catalogs must not emit events"))
 
 
 def test_optional_tool_metadata_defaults_are_preserved_without_mutating_catalog():
     tools = [{"name": "Read"}, {"name": "ToolSearch", "defer_loading": True, "input_schema": {}}]
     original = copy.deepcopy(tools)
-    relay = ToolRelay(tools, lambda event: pytest.fail("构造目录不应发送事件"))
+    relay = ToolRelay(tools, lambda event: pytest.fail("Constructing a catalog must not emit events"))
     definitions = relay.definitions()
     assert definitions[0]["inputSchema"] == {"type": "object"}
     assert definitions[0]["description"] == "Read"
@@ -113,9 +113,9 @@ async def test_dispatch_preserves_original_tool_identity_and_waits_for_caller():
         assert event["name"] == "Read"
         assert event["input"] == {"file_path": "/caller/project/file"}
         assert not task.done()
-        relay.resolve({"id": event["id"], "content": "用户拒绝", "is_error": True})
+        relay.resolve({"id": event["id"], "content": "User denied", "is_error": True})
         assert await asyncio.wait_for(task, 1) == {
-            "content": [{"type": "text", "text": "用户拒绝"}], "isError": True}
+            "content": [{"type": "text", "text": "User denied"}], "isError": True}
 
 
 @pytest.mark.asyncio
@@ -139,7 +139,7 @@ async def test_bad_calls_return_recoverable_mcp_errors_without_dispatch(name, ar
         result = await rpc(relay, "tools/call", {"name": name, "arguments": arguments})
         assert result["isError"] is True and "tool_catalog" in result["content"][0]["text"]
         assert events == [] and relay.pending == {}
-        # 同一中继可继续发现工具，不须重放任务或放宽权限。
+        # The same relay can continue discovery without replay or expanded permissions.
         assert (await rpc(relay, "tools/list"))["tools"]
 
 
@@ -150,7 +150,7 @@ async def test_transport_allows_discovery_but_still_denies_native_tools(wrapper,
     relay = ToolRelay(TOOLS, lambda e: None)
     client = ModelClient(lambda e: None)
     client.relay_tools = {"mcp_seatmux_" + n for n in relay.registered_names}
-    options = [PermissionOption(option_id="once", name="仅一次", kind="allow_once")]
+    options = [PermissionOption(option_id="once", name="Allow once", kind="allow_once")]
     call = ToolCall(tool_call_id="x", title="transport", name="call_mcp_tool" if wrapper else "mcp_seatmux_" + name,
                     raw_input={"ServerName": "seatmux", "ToolName": name, "Arguments": {}} if wrapper else None)
     assert (await client.request_permission("s", call, options)).outcome.outcome == "selected"
@@ -176,7 +176,7 @@ async def test_tool_search_reference_expands_declared_schema_to_mcp_text():
     assert definition["input_schema"] == TOOLS[0]["input_schema"]
     assert definition["mcp_tool"] == "t1"
     assert definition["dispatch_tool"] == DISPATCH_TOOL
-    assert blocks[1]["type"] == "tool_reference"  # 不改写调用方历史
+    assert blocks[1]["type"] == "tool_reference"  # Do not rewrite caller history
     assert not result["isError"]
     assert len(events) == 1 and not relay.pending
 
@@ -193,11 +193,11 @@ async def test_unknown_references_cannot_register_tools_and_leave_result_retryab
     task = asyncio.create_task(relay.call("t0", {}))
     await asyncio.sleep(0)
     try:
-        with pytest.raises(ValueError, match="工具引用"):
+        with pytest.raises(ValueError, match="Tool reference"):
             relay.resolve({"id": events[0]["id"], "content": [reference]})
         assert not task.done()
         assert relay.registered_names == {"t0", "t1", CATALOG_TOOL, DISPATCH_TOOL}
-        relay.resolve({"id": events[0]["id"], "content": "工具发现失败", "is_error": True})
+        relay.resolve({"id": events[0]["id"], "content": "Tool discovery failed", "is_error": True})
         assert (await task)["isError"] is True
     finally:
         await relay.close()
@@ -217,11 +217,11 @@ async def test_multiple_tool_references_and_text_preserve_order_schemas_error_an
     task = asyncio.create_task(relay.call("t0", {"query": "Read Bash"}))
     await asyncio.sleep(0)
     blocks = [
-        {"type": "text", "text": "前文"},
+        {"type": "text", "text": "Before"},
         {"type": "tool_reference", "tool_name": "Bash"},
-        {"type": "text", "text": "中段"},
+        {"type": "text", "text": "Middle"},
         {"type": "tool_reference", "tool_name": "Read"},
-        {"type": "text", "text": "后文"},
+        {"type": "text", "text": "After"},
     ]
     snapshot = copy.deepcopy(blocks)
     relay.resolve({"id": events[0]["id"], "content": blocks, "is_error": True})
@@ -234,7 +234,7 @@ async def test_multiple_tool_references_and_text_preserve_order_schemas_error_an
     assert result["content"][1]["type"] == "text"
     assert json.loads(result["content"][1]["text"]) == {
         "name": "Bash",
-        "description": "运行调用方命令",
+        "description": "Run caller-owned commands",
         "input_schema": TOOLS[1]["input_schema"],
         "mcp_tool": "t2",
         "dispatch_tool": DISPATCH_TOOL,
@@ -242,7 +242,7 @@ async def test_multiple_tool_references_and_text_preserve_order_schemas_error_an
     assert result["content"][3]["type"] == "text"
     assert json.loads(result["content"][3]["text"]) == {
         "name": "Read",
-        "description": "读取调用方文件",
+        "description": "Read caller-owned files",
         "input_schema": TOOLS[0]["input_schema"],
         "mcp_tool": "t1",
         "dispatch_tool": DISPATCH_TOOL,
@@ -254,9 +254,9 @@ async def test_multiple_tool_references_and_text_preserve_order_schemas_error_an
 @pytest.mark.parametrize("target_name", [CATALOG_TOOL, DISPATCH_TOOL])
 async def test_caller_tools_named_like_relay_entries_dispatch_without_conflict(target_name):
     caller_tools = [
-        {"name": CATALOG_TOOL, "description": "调用方目录",
+        {"name": CATALOG_TOOL, "description": "Caller catalog",
          "input_schema": {"type": "object", "properties": {"q": {"type": "string"}}}},
-        {"name": DISPATCH_TOOL, "description": "调用方派发",
+        {"name": DISPATCH_TOOL, "description": "Caller dispatch",
          "input_schema": {"type": "object", "properties": {"x": {"type": "integer"}}}},
     ]
     events = asyncio.Queue()

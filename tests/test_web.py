@@ -1,4 +1,4 @@
-"""本机API验收，只使用临时状态和自建fake，不登录真实厂商账号。"""
+"""Local API acceptance uses temporary state and synthetic CLIs, without real provider sign-in."""
 
 import time
 
@@ -29,7 +29,7 @@ def wait_job(client, key):
         if result["status"] not in {"running", "queued"}:
             return result
         time.sleep(0.02)
-    raise AssertionError("本地fake任务未在5秒内完成")
+    raise AssertionError("Local fake task did not finish within five seconds")
 
 
 def test_api_needs_no_token_but_origin_host_and_browser_boundary_are_checked(web):
@@ -78,7 +78,7 @@ def test_dynamic_crud_more_than_five_accounts_and_no_credentials_delete(web):
     names = []
     for index in range(7):
         response = client.post(
-            "/api/accounts", json={"agent": "codex", "label": f"工作账号 {index}"}
+            "/api/accounts", json={"agent": "codex", "label": f"Work account {index}"}
         )
         assert response.status_code == 201, response.text
         names.append(response.json()["account"]["name"])
@@ -86,6 +86,7 @@ def test_dynamic_crud_more_than_five_accounts_and_no_credentials_delete(web):
     assert len(client.get("/api/accounts").json()["accounts"]) == 7
     selected = names[-1]
     before = client.get("/api/accounts").json()["accounts"][-1]
+    # Deliberate Unicode payload: account labels must round-trip without HTML execution.
     response = client.patch(
         f"/api/accounts/{selected}", json={"label": "中文名称 <img onerror=alert(1)>"}
     )
@@ -115,7 +116,7 @@ def test_dynamic_crud_more_than_five_accounts_and_no_credentials_delete(web):
 
 def test_unsupported_isolation_never_becomes_current_silently(web):
     client, _, _ = web
-    response = client.post("/api/accounts", json={"agent": "gemini", "label": "独立"})
+    response = client.post("/api/accounts", json={"agent": "gemini", "label": "Isolated"})
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "unknown_agent"
     assert client.get("/api/accounts").json()["accounts"] == []
@@ -133,7 +134,7 @@ def test_unsupported_isolation_never_becomes_current_silently(web):
 def test_static_serving_does_not_expose_state(web):
     client, _, _ = web
     html = client.get("/")
-    assert html.status_code == 200 and "连接账号" in html.text
+    assert html.status_code == 200 and "Connect account" in html.text
     assert client.get("/app.js").status_code == 200
     assert client.get("/style.css").status_code == 200
     assert client.get("/state.sqlite3").status_code == 404
@@ -166,7 +167,7 @@ def test_login_opens_only_fixed_official_cli_argv_and_never_marks_authenticated(
         json={
             "agent": agent,
             "mode": "managed" if spec.profile_supported else "current",
-            "label": "不进入shell",
+            "label": "Never enters a shell",
         },
     ).json()["account"]
     endpoint = f"/api/accounts/{account['name']}/login"
@@ -179,7 +180,7 @@ def test_login_opens_only_fixed_official_cli_argv_and_never_marks_authenticated(
     assert response["login_url"] == spec.login_url and response["login_url"].startswith("https://")
     assert seen[0][0][-3:] == ["accounts", "login", account["name"]]
     assert seen[0][1].get("shell", False) is False
-    assert "认证已成功" in response["message"]  # 消息必须明确“不表示认证已成功”。
+    assert "successful authentication" in response["message"]  # The message must explicitly disclaim successful authentication.
     row = client.get("/api/accounts").json()["accounts"][0]
     assert row["identity"] == "unverified"
     assert not app.state.jobs.rows
@@ -197,7 +198,7 @@ def test_login_without_desktop_returns_same_command_and_provider_steps(web, monk
     monkeypatch.setattr(module, "resolve_executable", lambda *a: "/usr/bin/true")
 
     def forbidden(*args, **kwargs):
-        raise AssertionError("无桌面环境不能启动登录进程或浏览器")
+        raise AssertionError("Without a desktop, do not start sign-in processes or browsers")
 
     monkeypatch.setattr(module.subprocess, "Popen", forbidden)
     account = client.post("/api/accounts", json={"agent": agent, "mode": "managed"}).json()[
@@ -212,12 +213,12 @@ def test_login_without_desktop_returns_same_command_and_provider_steps(web, monk
     assert shlex.split(result["command"]) == module.login_command(
         home, Account(account["name"], agent, profile=account['profile'])
     )
-    assert "不表示认证已成功" in result["message"]
+    assert "does not prove successful authentication" in result["message"]
 
 
 def test_quota_run_and_full_result_use_shared_operations(web, fake_agent, tmp_path):
     client, home, _ = web
-    # 本用例验证自建CLI与共享操作层，不伪造官方HTTP凭据。
+    # This case exercises the synthetic CLI and shared operations without fabricating official HTTP credentials.
     assert client.patch('/api/settings', json={'quota_transport': 'cli'}).status_code == 200
     store = Store(home)
     from seatmux.adapters.agy_isolation import validate_profile
@@ -299,7 +300,7 @@ def test_cancel_and_server_shutdown_release_leases(web, tmp_path, kind):
     assert response.json()["job"]["status"] == "cancelled"
     with StoreContext(home) as store:
         assert not store.inflight()
-    # 第二次让lifespan负责取消；这里单独关闭TestClient上下文以验证真实退出路径。
+    # Let lifespan own the second cancellation; close TestClient separately to exercise actual shutdown.
     marker.unlink()
     client.post(endpoint, json=payload)
     deadline = time.monotonic() + 3
@@ -317,7 +318,7 @@ def test_auto_quota_refresh_only_stale_and_manual_forces_refresh(web, monkeypatc
 
     client, home, _ = web
     accounts = [client.post("/api/accounts", json={"agent": "agy", "label": label}).json()["account"]
-                for label in ("零余额", "近期失败", "过期", "未查询", "停用")]
+                for label in ("Zero quota", "Recent failure", "Expired", "Not queried", "Disabled")]
     names = [row["name"] for row in accounts]
     with StoreContext(home) as store:
         store.save_quota(QuotaSnapshot(names[0], "gemini", (QuotaWindow("weekly", 0),)))
@@ -338,7 +339,7 @@ def test_auto_quota_refresh_only_stale_and_manual_forces_refresh(web, monkeypatc
     assert job["status"] == "success"
     assert set(called) == {names[2], names[3]}
     assert all(row["fresh"] for row in job["result"]["snapshots"])
-    # 全部新鲜时，空集合不能被解释为“刷新全部”。
+    # When all entries are fresh, an empty collection must not mean refresh all.
     again = client.post("/api/quota/refresh", json=payload)
     assert wait_job(client, again.json()["job"]["id"])["result"]["snapshots"] == []
     assert len(called) == 2

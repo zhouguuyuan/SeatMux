@@ -1,4 +1,4 @@
-"""真实bwrap和合成OAuth ACP：三个同账号进程重叠，不连接厂商。"""
+"""Real bwrap with synthetic OAuth ACP: three overlapping processes on one account, without provider access."""
 import asyncio
 import json
 import subprocess
@@ -16,7 +16,7 @@ from seatmux.store import Store
 @pytest.fixture
 def world(tmp_path):
     if not available():
-        pytest.skip("需要Linux/bwrap")
+        pytest.skip("Requires Linux/bwrap")
     store = Store(tmp_path / "state")
     binary = tmp_path / "fake-agy"
     binary.write_text('''#!/usr/bin/python3
@@ -165,7 +165,7 @@ async def ready(path, tasks):
         if any(t.done() for t in tasks):
             raise AssertionError([t.result() for t in tasks if t.done()])
         await asyncio.sleep(.01)
-    raise AssertionError(f"未到屏障: {path.name}")
+    raise AssertionError(f"Barrier not reached: {path.name}")
 
 
 @pytest.mark.asyncio
@@ -181,7 +181,7 @@ async def test_three_oauth_acp_processes_overlap_and_isolate_state(world):
             await ready(workspace / ("ready-" + name), tasks)
         assert store.inflight() == {account.name: 3}
         for group in ("auth", "auth-check"):
-            with pytest.raises(SeatMuxError, match="并发上限"):
+            with pytest.raises(SeatMuxError, match="concurrency limit"):
                 store.reserve("antigravity", group, account.name)
         (workspace / "go").touch()
         results = await asyncio.gather(*tasks)

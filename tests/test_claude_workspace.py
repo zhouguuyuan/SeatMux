@@ -1,4 +1,4 @@
-"""使用合成HOME和真实bwrap验证工作区；不访问宿主认证，不调用模型。"""
+"""Verify workspaces with synthetic HOME and real bwrap, without host authentication or models."""
 
 import json
 import subprocess
@@ -109,7 +109,7 @@ def test_real_bwrap_projects_are_writable_and_secrets_hidden(
     workspace_tree, tmp_path, mode, capsys
 ):
     if not agy_isolation.available():
-        pytest.skip("需要Linux/bwrap；该skip不代表隔离验收通过")
+        pytest.skip("Requires Linux/bwrap; a skip is not isolation acceptance")
     home, root, project, state, profile, account = workspace_tree
     fake = tmp_path / "fake-agy"
     fake.write_text(
@@ -158,7 +158,7 @@ def test_real_bwrap_projects_are_writable_and_secrets_hidden(
         from seatmux.store import Store
 
         (project / "normal.txt").write_text("before")
-        # 新执行链使用OAuth ACP；沿用真实bwrap文件断言，协议和凭据均为本地替身。
+        # The new path uses OAuth ACP; retain real bwrap file assertions with local protocol and credential doubles.
         import textwrap
 
         body = fake.read_text().split("\n", 1)[1].replace(

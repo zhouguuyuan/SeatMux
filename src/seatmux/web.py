@@ -1,4 +1,4 @@
-"""免令牌的本机管理前端；只委托官方 CLI 认证，不接收认证秘密。"""
+"""Token-free local management UI; delegates authentication to official CLIs and never accepts authentication secrets."""
 
 from __future__ import annotations
 
@@ -99,7 +99,7 @@ class Run(Input):
 
 
 class Jobs:
-    """Web会话内的结果缓存；路由/租约仍然只有Store一个来源。"""
+    """Result cache for the Web session; Store remains the sole source of routing and lease state."""
 
     def __init__(self, home, *, max_running=3, max_queued=32, retention=20):
         self.home = home
@@ -133,7 +133,7 @@ class Jobs:
 
     def start(self, kind, operation, *, dedupe=None, **metadata):
         if self.closing:
-            raise SeatMuxError("service_stopping", "服务正在关闭，请稍后重新连接")
+            raise SeatMuxError("service_stopping", "Service is stopping; reconnect shortly")
         if dedupe is not None and dedupe in self.dedup:
             return self.rows[self.dedup[dedupe]]
         check = self.is_check(kind)
@@ -141,7 +141,7 @@ class Jobs:
         limit, queue_limit = ((self.check_running, self.check_queued) if check
                               else (self.max_running, self.max_queued))
         if running >= limit and queued >= queue_limit:
-            raise SeatMuxError("queue_full", "该类请求等待队列已满；请等待完成或取消请求")
+            raise SeatMuxError("queue_full", "The queue for this request type is full; wait for completion or cancel a request")
         key = uuid.uuid4().hex
         row = {**metadata, "id": key, "kind": kind, "status": "queued", "created_at": time.time()}
         self.rows[key] = row
@@ -154,7 +154,7 @@ class Jobs:
         return row
 
     def _drain(self):
-        # 等待项仅保存闭包，不为每个排队请求创建 Task 或提前持有账号租约。
+        # Queued items retain only closures; do not create a Task or acquire an account lease before dispatch.
         for _ in range(len(self.pending)):
             if self.closing:
                 break
@@ -177,7 +177,7 @@ class Jobs:
         self.tasks.pop(key, None)
         self.operations.pop(key, None)
         self.dedup = {target: value for target, value in self.dedup.items() if value != key}
-        # 仅淘汰已结束结果；排队和运行项不会因其他任务完成而消失。
+        # Evict only finished results; queued and running items remain when other tasks finish.
         ended = sorted(
             (row for row in self.rows.values() if row["status"] not in {"running", "queued"}),
             key=lambda row: row["finished_at"],
@@ -206,10 +206,10 @@ class Jobs:
                     error = verification.get("error")
                 else:
                     ok = all(item["installed"] for item in result["installations"])
-                    error = {"code": "cli_unavailable", "message": "部分官方CLI未通过安装检测。"}
+                    error = {"code": "cli_unavailable", "message": "Some official CLIs failed installation checks."}
                 row["status"] = "success" if ok else "error"
                 if not ok:
-                    row["error"] = error or {"code": "auth_unverified", "message": "登录态尚未核实。"}
+                    row["error"] = error or {"code": "auth_unverified", "message": "Sign-in state has not been verified."}
             else:
                 ok = all(q.get("error") is None and q.get("windows")
                          for q in result["snapshots"])
@@ -217,11 +217,11 @@ class Jobs:
                 if not ok:
                     row["error"] = {
                         "code": "quota_unavailable",
-                        "message": "部分配额未知或查询失败，请查看逐账号结果",
+                        "message": "Some quotas are unknown or queries failed; inspect per-account results",
                     }
         except asyncio.CancelledError:
             row["status"] = "cancelled"
-            row["error"] = {"code": "cancelled", "message": "任务已取消并回收自有进程"}
+            row["error"] = {"code": "cancelled", "message": "Task cancelled and owned processes cleaned up"}
             raise
         except SeatMuxError as exc:
             row["status"] = "error"
@@ -239,7 +239,7 @@ class Jobs:
 
     def get(self, key):
         if key not in self.rows:
-            raise SeatMuxError("job_not_found", "任务不存在或已从本次会话内存缓存移出")
+            raise SeatMuxError("job_not_found", "Task does not exist or has left this session memory cache")
         return self.rows[key]
 
     def wait(self, key):
@@ -255,12 +255,12 @@ class Jobs:
             if not task.cancelling():
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-        # 包括排队取消和首次调度前取消，此时协程的 finally 尚未运行。
+        # Include cancellation while queued or before first dispatch, when the coroutine finally block has not run.
         if row["status"] in {"running", "queued"}:
             row.update(
                 status="cancelled",
                 finished_at=time.time(),
-                error={"code": "cancelled", "message": "任务已取消"},
+                error={"code": "cancelled", "message": "Task cancelled"},
             )
             self._finish(key)
         return row
@@ -272,7 +272,7 @@ class Jobs:
             return None
         detail = json.dumps(tool_call.model_dump(mode="json", by_alias=True, exclude_none=True),
                             ensure_ascii=False)
-        # 过大的权限请求不截断后批准，避免隐藏实际命令或路径。
+        # Do not truncate oversized permission requests and then approve them; the actual command or path must remain visible.
         if len(detail.encode()) > 65536:
             return None
         ident = uuid.uuid4().hex
@@ -292,9 +292,9 @@ class Jobs:
         future = self.permissions.get((key, ident))
         entry = next((p for p in row.get("permissions", []) if p["id"] == ident), None)
         if row["status"] != "running" or future is None or future.done() or entry is None:
-            raise SeatMuxError("permission_not_pending", "权限请求已处理、过期或任务已结束")
+            raise SeatMuxError("permission_not_pending", "Permission request was already handled, expired, or its task ended")
         if option_id not in {o["id"] for o in entry["options"]}:
-            raise SeatMuxError("invalid_permission_option", "只能选择本次权限请求提供的选项")
+            raise SeatMuxError("invalid_permission_option", "Choose only an option offered by this permission request")
         future.set_result(option_id)
         return row
 
@@ -302,7 +302,7 @@ class Jobs:
         self.closing = True
         keys = [key for key, row in self.rows.items() if row["status"] in {"running", "queued"}]
         await asyncio.gather(*(self.cancel(key) for key in keys))
-        # 官方登录终端已交给用户，不关闭用户的终端或篡改登录态。
+        # The official sign-in terminal belongs to the user; do not close it or alter sign-in state.
         self.reap_launchers()
 
     def reap_launchers(self):
@@ -314,7 +314,7 @@ class Jobs:
             elif status != 0:
                 self.login_requests[name] = {
                     "status": "terminal_unavailable",
-                    "message": f"终端启动器退出码{status}；请使用复制的官方登录命令",
+                    "message": f"Terminal launcher exit code:{status}; use the copied official sign-in command",
                 }
         self.launchers = alive
 
@@ -335,11 +335,11 @@ def login_command(home, account):
 async def open_login(home, account, jobs):
     spec = get_agent(account.agent)
     if not account.enabled:
-        raise SeatMuxError("account_disabled", "请先启用账号")
+        raise SeatMuxError("account_disabled", "Enable the account first")
     if account.mode == "managed" and not managed_supported(spec):
-        raise SeatMuxError("auth_isolation_unavailable", "该Agent的独立认证隔离未验证")
+        raise SeatMuxError("auth_isolation_unavailable", "Independent authentication isolation is unverified for this agent")
     if spec.login_args is None:
-        raise SeatMuxError("login_not_automated", f"请按官方说明登录：{spec.install_url}")
+        raise SeatMuxError("login_not_automated", f"Follow the official sign-in instructions: {spec.install_url}")
     resolve_executable(spec, account)
     command = login_command(home, account)
     fallback = shlex.join(command)
@@ -355,7 +355,7 @@ async def open_login(home, account, jobs):
     ):
         return {
             "status": "terminal_unavailable",
-            "message": "当前没有可用GUI/系统终端，请复制命令到本机终端执行；这不表示认证已成功。",
+            "message": "No GUI or system terminal is available. Copy the command into your local terminal; this does not prove successful authentication.",
             **details,
         }
     jobs.reap_launchers()
@@ -364,7 +364,7 @@ async def open_login(home, account, jobs):
     jobs.login_requests.pop(account.name, None)
     try:
         process = subprocess.Popen(
-            [launcher, "--title=SeatMux 官方登录", "--hold", "--", *command],
+            [launcher, "--title=SeatMux official sign-in", "--hold", "--", *command],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -375,7 +375,7 @@ async def open_login(home, account, jobs):
     jobs.launchers.append((account.name, process))
     result = {
         "status": "terminal_requested",
-        "message": "已请求打开官方登录／配置终端；请按官方步骤操作。这不表示认证已成功。",
+        "message": "Requested an official sign-in or configuration terminal. Follow the official steps; this does not prove successful authentication.",
         **details,
     }
     jobs.login_requests[account.name] = result
@@ -456,18 +456,18 @@ def create_app(home, *, port: int):
         host = request.headers.get("host", "")
         if host not in allowed_hosts:
             return JSONResponse(
-                {"error": {"code": "invalid_host", "message": "仅接受本机 loopback 地址与实际端口"}},
+                {"error": {"code": "invalid_host", "message": "Only the local loopback address and actual port are accepted"}},
                 status_code=403,
             )
         origin = request.headers.get("origin")
         if origin is not None and origin != f"http://{host}":
             return JSONResponse(
-                {"error": {"code": "invalid_origin", "message": "拒绝跨站请求"}}, status_code=403
+                {"error": {"code": "invalid_origin", "message": "Cross-site request refused"}}, status_code=403
             )
         if request.url.path.startswith(("/api/", "/v1/")):
             if request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
                 return JSONResponse(
-                    {"error": {"code": "cross_site_request", "message": "拒绝跨源浏览器请求"}},
+                    {"error": {"code": "cross_site_request", "message": "Cross-origin browser request refused"}},
                     status_code=403,
                 )
             if request.method in {"POST", "PATCH", "DELETE"}:
@@ -476,7 +476,7 @@ def create_app(home, *, port: int):
                         {
                             "error": {
                                 "code": "invalid_content_type",
-                                "message": "需要application/json",
+                                "message": "application/json is required",
                             }
                         },
                         status_code=415,
@@ -487,7 +487,7 @@ def create_app(home, *, port: int):
                     size += len(chunk)
                     if size > 2 * 1024 * 1024:
                         return JSONResponse(
-                            {"error": {"code": "request_too_large", "message": "请求过大"}},
+                            {"error": {"code": "request_too_large", "message": "Request is too large"}},
                             status_code=413,
                         )
                     chunks.append(chunk)
@@ -576,7 +576,7 @@ def create_app(home, *, port: int):
 
     @app.get("/api/system")
     async def system():
-        # 本机部署面板包含状态目录与维护命令；代理值脱敏，不输出认证文件或令牌。
+        # The local deployment panel includes state paths and maintenance commands; redact proxy values and never expose authentication files or tokens.
         from seatmux.deploy import runtime_info
 
         return {
@@ -610,7 +610,7 @@ def create_app(home, *, port: int):
     @app.get("/api/context")
     async def context():
         cwd = Path.cwd().resolve()
-        # 不用 HOME、根目录或凭证状态目录作为一键运行的隐式工作区。
+        # Never use HOME, the filesystem root, or credential state directories as an implicit one-click workspace.
         safe = (cwd not in {Path("/"), Path.home().resolve(), home}
                 and home not in cwd.parents and cwd not in home.parents)
         return {"cwd": str(cwd) if safe else None,
@@ -643,7 +643,7 @@ def create_app(home, *, port: int):
     @app.patch("/api/accounts/{name}")
     async def change(name: str, data: ChangeAccount):
         if data.label is None and data.enabled is None and data.max_parallel is None:
-            raise SeatMuxError("invalid_arguments", "请提供友好名称、启用状态或并发上限")
+            raise SeatMuxError("invalid_arguments", "Provide a display label, enabled status, or concurrency limit")
         with connection(home) as store:
             return {
                 "account": asdict(
@@ -655,7 +655,7 @@ def create_app(home, *, port: int):
     @app.delete("/api/accounts/{name}")
     async def remove(name: str, data: ConfirmRemoval):
         if not data.confirmed:
-            raise SeatMuxError("confirmation_required", "必须明确确认只移除登记、保留原生凭证")
+            raise SeatMuxError("confirmation_required", "Explicitly confirm removal of registration only, preserving native credentials")
         with connection(home) as store:
             store.remove_account(name)
         return {"removed": name, "credentials_preserved": True}
@@ -666,7 +666,7 @@ def create_app(home, *, port: int):
             account = store.account(name)
             spec = get_agent(account.agent)
             if not account.enabled:
-                raise SeatMuxError("account_disabled", "请先启用账号")
+                raise SeatMuxError("account_disabled", "Enable the account first")
 
         async def operation(store):
             return {"verification": await verify_account(store, name, quota_pool=quota_pool)}
@@ -689,7 +689,7 @@ def create_app(home, *, port: int):
             if existing is not None:
                 return {"session": existing}
             if store.inflight().get(name, 0):
-                raise SeatMuxError("account_busy", "账号正在使用，不能同时登录")
+                raise SeatMuxError("account_busy", "Account is in use; sign-in cannot run concurrently")
         spec = get_agent(account.agent)
         if data.mode == "terminal" or spec.login_mode == "terminal":
             return await open_login(home, account, jobs)
@@ -707,11 +707,11 @@ def create_app(home, *, port: int):
     async def refresh(data: Refresh):
         spec = get_agent(data.agent)
         if not spec.quota_supported:
-            raise SeatMuxError("quota_query_unsupported", "该Agent没有已实现的官方配额查询")
+            raise SeatMuxError("quota_query_unsupported", "No official quota query is implemented for this agent")
         if data.account:
             with connection(home) as store:
                 if store.account(data.account).agent != spec.name:
-                    raise SeatMuxError("account_agent_mismatch", "账号不属于所选Agent")
+                    raise SeatMuxError("account_agent_mismatch", "Account does not belong to the selected agent")
 
         progress = {"total": 0, "completed": 0, "succeeded": 0, "failed": 0, "items": []}
 
@@ -728,7 +728,7 @@ def create_app(home, *, port: int):
                     snapshot = store.quota(account.name, data.group)
                     if snapshot is None or not snapshot.is_fresh(now):
                         names.add(account.name)
-                # refresh_quotas 的空集合约定是全部；这里明确不拉取新鲜缓存。
+                # An empty collection means all accounts to refresh_quotas; explicitly avoid fetching fresh cache entries here.
                 if not names:
                     return {"snapshots": []}
             snapshots = await refresh_quotas(
@@ -762,7 +762,7 @@ def create_app(home, *, port: int):
 
     @app.get("/api/jobs")
     async def list_jobs():
-        # 列表不反复传输可能达8MiB的正文；详情接口返回完整结果。
+        # Do not retransmit bodies up to 8 MiB in list responses; the detail endpoint returns the full result.
         return {
             "jobs": [
                 {k: v for k, v in row.items() if k != "result"}
@@ -796,7 +796,7 @@ def serve(home, *, port=8765, open_browser=True):
     import uvicorn
 
     if not 0 <= port <= 65535:
-        raise SeatMuxError("invalid_port", "端口必须为0–65535；0由系统选择空闲端口", 2)
+        raise SeatMuxError("invalid_port", "Port must be 0–65535; use 0 for a system-selected free port", 2)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -805,8 +805,8 @@ def serve(home, *, port=8765, open_browser=True):
         port = sock.getsockname()[1]
         app = create_app(home, port=port)
         url = f"http://127.0.0.1:{port}/"
-        print(f"SeatMux 本机管理界面：{url}", flush=True)
-        print("本机免令牌；仅监听回环地址。官方认证与任务结果不会作为账号凭据导入。", flush=True)
+        print(f"SeatMux local management UI: {url}", flush=True)
+        print("Token-free local access; listens only on loopback. Official authentication and task results are never imported as account credentials.", flush=True)
         if open_browser:
             app.state.open_url = url
         config = uvicorn.Config(
@@ -821,7 +821,7 @@ def serve(home, *, port=8765, open_browser=True):
         return 0
     except OSError as exc:
         raise SeatMuxError(
-            "ui_start_failed", f"本机界面启动失败：{exc}；端口占用时使用 --port 其它端口"
+            "ui_start_failed", f"Local UI failed to start: {exc}; if the port is occupied, choose another with --port"
         ) from exc
     finally:
         sock.close()

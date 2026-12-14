@@ -1,7 +1,7 @@
-"""标准 ACP 模型会话与调用方工具中继；不在此执行调用方工具。
+"""Standard ACP model sessions and caller-owned tool relay; caller tools are not executed here.
 
-stdin/stdout 为 NDJSON：start、tool_result、cancel → ready、text、tool、done/error。
-MCP 只监听 loopback，每会话随机凭据。挂起的 tools/call 由持有者的 tool_result 完成。
+stdin/stdout use NDJSON: start, tool_result, cancel -> ready, text, tool, done/error.
+MCP listens only on loopback, with random per-session credentials. The owner completes pending tools/call requests through tool_result.
 """
 from __future__ import annotations
 
@@ -29,23 +29,23 @@ from seatmux.runtime import official_command, terminate_process, validate_oauth_
 
 MAX_MESSAGE = 8 * 1024 * 1024
 
-# 只预加载两个小型中继入口，避免大工具集挤占 agy 的 customization 预算。
-# schema 发现不访问文件；业务调用仍必须等待调用方的 tool_result。
+# Preload only two small relay entry points so large tool sets do not consume the agy customization budget.
+# Schema discovery does not access files; business tool calls must still wait for the caller tool_result.
 CATALOG_TOOL = "tool_catalog"
 DISPATCH_TOOL = "tool_dispatch"
 
 
 class ToolRelay:
-    """中继只接受本次请求声明的工具，工具身份不由模型输出猜测。"""
+    """The relay accepts only tools declared in this request; tool identity is never inferred from model output."""
 
     def __init__(self, tools, emit):
         if (not isinstance(tools, list) or any(not isinstance(tool, dict)
                 or not isinstance(tool.get("name"), str) or not tool["name"]
                 or not isinstance(tool.get("description", ""), str)
                 or not isinstance(tool.get("input_schema", {}), dict) for tool in tools)):
-            raise ValueError("工具目录须为列表，名称须为非空字符串，描述须为字符串，input_schema须为对象")
+            raise ValueError("Tool catalog must be a list; names must be nonempty strings, descriptions must be strings, and input_schema must be an object")
         if len({tool["name"] for tool in tools}) != len(tools):
-            raise ValueError("工具名称须唯一")
+            raise ValueError("Tool names must be unique")
         self.tools = {f"t{i}": tool for i, tool in enumerate(tools)}
         self.emit = emit
         self.pending = {}
@@ -65,7 +65,7 @@ class ToolRelay:
     async def close(self):
         if self.server:
             self.server.close()
-        # Python 3.12+ 的 wait_closed 也等待现有连接；先解除工具等待并关闭连接。
+        # On Python 3.12+, wait_closed also waits for existing connections; release tool waits and close connections first.
         for future in self.pending.values():
             future.cancel()
         self.pending.clear()
@@ -108,25 +108,25 @@ class ToolRelay:
 
     async def call(self, name, arguments):
         if not isinstance(arguments, dict):
-            raise ValueError("未知工具或非法参数")
+            raise ValueError("Unknown tool or invalid arguments")
         if name == CATALOG_TOOL:
             names = arguments.get("names", [])
             known = {tool["name"] for tool in self.tools.values()}
             if (set(arguments) - {"names"} or not isinstance(names, list)
                     or any(not isinstance(value, str) or value not in known for value in names)):
-                raise ValueError("未知工具或非法参数")
+                raise ValueError("Unknown tool or invalid arguments")
             tools = [{"name": tool["name"], "description": tool.get("description", ""),
                       **({"input_schema": tool.get("input_schema", {"type": "object"})} if names else {})}
                      for tool in self.tools.values() if not names or tool["name"] in names]
             return {"content": [{"type": "text", "text": json.dumps({"tools": tools}, ensure_ascii=False)}]}
         if name == DISPATCH_TOOL:
             if set(arguments) != {"name", "arguments"} or not isinstance(arguments["name"], str):
-                raise ValueError("未知工具或非法参数")
+                raise ValueError("Unknown tool or invalid arguments")
             name = next((key for key, tool in self.tools.items()
                          if tool["name"] == arguments["name"]), None)
             arguments = arguments["arguments"]
         if name not in self.tools or not isinstance(arguments, dict):
-            raise ValueError("未知工具或非法参数")
+            raise ValueError("Unknown tool or invalid arguments")
         call_id = "toolu_" + secrets.token_hex(16)
         future = asyncio.get_running_loop().create_future()
         self.pending[call_id] = future
@@ -138,24 +138,24 @@ class ToolRelay:
 
     def resolve(self, result):
         if not isinstance(result, dict) or not isinstance(result.get("id"), str) or not result["id"]:
-            raise ValueError("工具结果须包含非空字符串ID")
+            raise ValueError("Tool results must include a nonempty string ID")
         future = self.pending.get(result["id"])
         if future is None or future.done():
-            raise ValueError("未知或重复的工具结果")
+            raise ValueError("Unknown or duplicate tool result")
         content = result.get("content", "")
         if isinstance(content, str):
             content = [{"type": "text", "text": content}]
         if not isinstance(content, list):
-            raise ValueError("工具结果须为文本或内容块列表")
+            raise ValueError("Tool results must be text or a list of content blocks")
         normalized = []
         for block in content:
             if isinstance(block, dict) and block.get("type") == "tool_reference":
-                # Anthropic 会自动展开引用，MCP 不会；只从启动时声明的目录取 schema。
+                # Anthropic expands references automatically; MCP does not. Resolve schemas only from the catalog declared at startup.
                 name = block.get("tool_name")
                 match = next(((key, tool) for key, tool in self.tools.items()
                               if isinstance(name, str) and tool["name"] == name), None)
                 if match is None:
-                    raise ValueError("工具引用未在本次请求中声明或缺少有效 tool_name")
+                    raise ValueError("Tool reference was not declared in this request or lacks a valid tool_name")
                 key, tool = match
                 definition = {"name": tool["name"], "description": tool.get("description", ""),
                               "input_schema": tool.get("input_schema", {"type": "object"}),
@@ -166,7 +166,7 @@ class ToolRelay:
                 if (not isinstance(source, dict) or source.get("type") != "base64"
                         or source.get("media_type") not in ("image/png", "image/jpeg", "image/gif", "image/webp")
                         or not isinstance(source.get("data"), str) or not source["data"]):
-                    raise ValueError("图片结果需要有效的内联 base64 图片；不会自动抓取 URL")
+                    raise ValueError("Image results require valid inline base64 image data; URLs are not fetched automatically")
                 image = {"type": "image", "data": source["data"], "mimeType": source["media_type"]}
                 if "annotations" in block:
                     image["annotations"] = block["annotations"]
@@ -192,15 +192,15 @@ class ToolRelay:
                 else:
                     size = int(headers.get("content-length", "0"))
                     if not 0 < size <= MAX_MESSAGE:
-                        raise ValueError("MCP请求过大或缺少长度")
+                        raise ValueError("MCP request is too large or missing its length")
                     message = json.loads(await reader.readexactly(size))
             if status == 200:
                 if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
-                    raise ValueError("MCP请求须为JSON-RPC对象")
+                    raise ValueError("MCP request must be a JSON-RPC object")
                 method = message.get("method")
                 params = message.get("params", {})
                 if not isinstance(method, str) or not isinstance(params, dict):
-                    raise ValueError("MCP方法和参数格式无效")
+                    raise ValueError("Invalid MCP method or parameter format")
                 if method.startswith("notifications/"):
                     status = 202
                 else:
@@ -213,13 +213,13 @@ class ToolRelay:
                         try:
                             result = await self.call(params.get("name"), params.get("arguments", {}))
                         except (ValueError, TypeError):
-                            # 合法的 MCP 请求中的工具错误可供模型修正，不伪装为 HTTP 断线。
-                            result = {"content": [{"type": "text", "text": "未知工具或非法参数；请先用 tool_catalog 获取工具 schema。"}],
+                            # Return tool errors in valid MCP requests for model correction; do not disguise them as HTTP disconnects.
+                            result = {"content": [{"type": "text", "text": "Unknown tool or invalid arguments; use tool_catalog to retrieve the tool schema first."}],
                                       "isError": True}
                     elif method == "ping":
                         result = {}
                     else:
-                        raise ValueError("不支持的MCP方法")
+                        raise ValueError("Unsupported MCP method")
                     payload = {"jsonrpc": "2.0", "id": message.get("id"), "result": result}
         except (ValueError, TypeError, KeyError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, TimeoutError):
             status = 400
@@ -242,12 +242,12 @@ class ModelClient(_Client):
         self.relay_tools = set()
 
     async def request_permission(self, session_id, tool_call, options, **kwargs):
-        # 仅准许连接本进程注册的中继，不准许执行客户端业务工具。
-        # 真正操作停在tools/call Future，仍须调用方原生权限流程执行并交回结果。
+        # Allow only connections to the relay registered by this process, not execution of client business tools.
+        # Actual operations wait on the tools/call Future; the caller must execute them through its native permission flow and return the result.
         name = getattr(tool_call, "name", None)
         registered = name in self.relay_tools
         if name == "call_mcp_tool":
-            # agy 1.5.26 的惰性 MCP 调用改用包装名；只认结构化目标，不猜标题。
+            # Lazy MCP calls in agy 1.5.26 use wrapper names; accept only structured targets, never inferred titles.
             raw = getattr(tool_call, "raw_input", None)
             registered = (isinstance(raw, dict) and raw.keys() == {"ServerName", "ToolName", "Arguments"}
                           and raw["ServerName"] == "seatmux" and isinstance(raw["ToolName"], str)
@@ -258,7 +258,7 @@ class ModelClient(_Client):
             if option is not None:
                 return acp.schema.RequestPermissionResponse(
                     outcome=acp.schema.AllowedOutcome(option_id=option.option_id))
-        # 只记录工具身份供诊断，不输出参数或凭据；其他权限仍然拒绝。
+        # Record only tool identity for diagnostics, never arguments or credentials; deny all other permissions.
         self.denied_tool = {"name": getattr(tool_call, "name", None),
                             "kind": getattr(tool_call, "kind", None)}
         return await super().request_permission(session_id, tool_call, options, **kwargs)
@@ -280,7 +280,7 @@ class ModelTurn:
 
 async def execute_model(store, initial, reader, emit, *, single_turn=False, quota_pool=None,
                         receive_command=None, diagnostic_sink=None):
-    """共用模型执行器；进程内传对象，NDJSON 保持兼容，HTTP 单轮在工具请求处让出。"""
+    """Shared model executor: pass objects in-process, preserve NDJSON compatibility, and yield HTTP single turns at tool requests."""
     validate_version(initial)
     process = None
     connection = None
@@ -298,13 +298,13 @@ async def execute_model(store, initial, reader, emit, *, single_turn=False, quot
         emit(message)
 
     if not isinstance(initial.get("prompt"), str):
-        raise ValueError("prompt须为字符串")
+        raise ValueError("prompt must be a string")
     if not isinstance(initial.get("model"), str) or not initial["model"]:
-        raise SeatMuxError("model_required", "model须为非空字符串")
+        raise SeatMuxError("model_required", "model must be a nonempty string")
     client = ModelClient(event)
     timeout = initial.get("timeout", 300)
     if type(timeout) not in (float, int) or not 0 < timeout <= 3600:
-        raise ValueError("timeout须为0–3600秒之间的有限正数")
+        raise ValueError("timeout must be a finite positive number no greater than 3600 seconds")
     deadline = asyncio.get_running_loop().time() + timeout
     relay = ToolRelay(initial.get("tools", []), event)
     with tempfile.TemporaryDirectory(prefix="seatmux-model-") as workspace:
@@ -327,7 +327,7 @@ async def execute_model(store, initial, reader, emit, *, single_turn=False, quot
                     client_capabilities=ClientCapabilities(fs={"readTextFile": False, "writeTextFile": False}, terminal=False),
                     client_info=Implementation(name="seatmux-model", version="1"))
                 if "oauth-personal" not in {m.id for m in initialized.auth_methods}:
-                    raise SeatMuxError("auth_mode_unverified", "官方ACP未声明personal OAuth")
+                    raise SeatMuxError("auth_mode_unverified", "Official ACP did not declare personal OAuth")
                 await connection.authenticate("oauth-personal")
                 server = acp.schema.HttpMcpServer(name="seatmux", type="http",
                     url=f"http://127.0.0.1:{relay.port}/mcp",
@@ -350,13 +350,13 @@ async def execute_model(store, initial, reader, emit, *, single_turn=False, quot
                 async def inputs():
                     while (command := await next_command()) is not end_of_input:
                         if not isinstance(command, dict):
-                            raise ValueError("消息须为JSON对象")
+                            raise ValueError("Messages must be JSON objects")
                         if command.get("type") == "cancel":
-                            raise SeatMuxError("cancelled", "调用方取消会话")
+                            raise SeatMuxError("cancelled", "Caller cancelled the session")
                         if command.get("type") != "tool_result":
-                            raise ValueError("仅接受tool_result或cancel")
+                            raise ValueError("Only tool_result or cancel is accepted")
                         relay.resolve(command)
-                    raise SeatMuxError("cancelled", "调用方已断开")
+                    raise SeatMuxError("cancelled", "Caller disconnected")
 
                 prompt = asyncio.create_task(connection.prompt(session.session_id, [TextContentBlock(text=request.prompt)]))
                 commands = asyncio.create_task(tool_ready.wait() if single_turn else inputs())
@@ -366,11 +366,11 @@ async def execute_model(store, initial, reader, emit, *, single_turn=False, quot
                         await commands
                     response = None if single_turn and tools else await prompt
                     if client.permission_required:
-                        raise SeatMuxError("permission_required", "工具请求未获授权：" + json.dumps(client.denied_tool, ensure_ascii=False))
+                        raise SeatMuxError("permission_required", "Tool request was not authorized: " + json.dumps(client.denied_tool, ensure_ascii=False))
                     if client.output_exceeded:
-                        raise SeatMuxError("output_limit", "ACP文本超过上限")
+                        raise SeatMuxError("output_limit", "ACP text exceeds the output limit")
                     if response is not None and response.stop_reason != "end_turn":
-                        raise SeatMuxError("incomplete_turn", f"ACP未正常结束：{response.stop_reason}")
+                        raise SeatMuxError("incomplete_turn", f"ACP did not finish normally: {response.stop_reason}")
                     usage = (_model_dump(response.usage) if response is not None and response.usage is not None
                              else client.usage)
                     result = RunResult(agent=request.agent, account=account.name, model=request.model,
@@ -378,7 +378,7 @@ async def execute_model(store, initial, reader, emit, *, single_turn=False, quot
                         protocol="acp", stop_reason=None if response is None else response.stop_reason,
                         auth_method="oauth-personal", usage=usage, model_config=model_config)
                 finally:
-                    # 先解除 MCP Future/连接，再等待 prompt 取消，避免工具等待与收尾互锁。
+                    # Release MCP Futures and connections before awaiting prompt cancellation to avoid deadlock during tool cleanup.
                     await relay.close()
                     for task in (prompt, commands):
                         if not task.done():
@@ -386,7 +386,7 @@ async def execute_model(store, initial, reader, emit, *, single_turn=False, quot
                     await asyncio.gather(prompt, commands, return_exceptions=True)
         except BaseException as exc:
             if lease and result is None:
-                # 与普通 run 通道一致：已预留的执行尝试留下最小失败/取消摘要，不保存正文。
+                # As with the run channel, reserved attempts retain minimal failure or cancellation metadata, never message bodies.
                 was_cancelled = isinstance(exc, asyncio.CancelledError) or getattr(exc, "code", None) == "cancelled"
                 result = RunResult(agent=request.agent, account=account.name, model=request.model,
                                    status="cancelled" if was_cancelled else "error")
@@ -406,7 +406,7 @@ async def execute_model(store, initial, reader, emit, *, single_turn=False, quot
                                      or (state == "terminated" and process.returncode == -15))
                             if not valid:
                                 result.status = "error"
-                                result.error = {"code": "process_cleanup_failed", "message": "原生进程未正常回收"}
+                                result.error = {"code": "process_cleanup_failed", "message": "Native process did not exit cleanly"}
                     if stderr_task:
                         try:
                             diagnostic = await asyncio.wait_for(stderr_task, timeout=0.5)
@@ -424,7 +424,7 @@ async def execute_model(store, initial, reader, emit, *, single_turn=False, quot
                 except BaseException:
                     if result:
                         result.status = "error"
-                        result.error = {"code": "process_cleanup_failed", "message": "原生进程清理失败，不能确认完成"}
+                        result.error = {"code": "process_cleanup_failed", "message": "Native process cleanup failed; completion cannot be confirmed"}
                     raise
                 finally:
                     if result:
@@ -458,7 +458,7 @@ async def serve(store):
     try:
         initial = json.loads(await reader.readline())
         if not isinstance(initial, dict) or initial.get("type") != "start":
-            raise ValueError("首条消息必须为start")
+            raise ValueError("The first message must be start")
         result = await execute_model(store, initial, reader, emit)
         emit({"type": "done", **result.to_dict()})
         return 0 if result.status == "success" else 1

@@ -1,4 +1,4 @@
-"""Orchestra 显式加载的可选插件；本包不依赖 Orchestra，也不读取宿主配置。"""
+"""Optional plugin loaded explicitly by Orchestra; this package does not depend on Orchestra or read host configuration."""
 from seatmux.sdk import Plugin
 
 plugin = Plugin()

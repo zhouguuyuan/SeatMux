@@ -1,8 +1,8 @@
-# 参与贡献
+# Contributing
 
-SeatMux 是本机官方 CLI 的账号、额度和执行管理台。贡献应改善完整使用路径，不应绕过官方认证、账号隔离或安全检查。
+SeatMux brings local official CLI accounts, quota observations, and task execution into one workbench. Contributions should improve the complete user journey while preserving official authentication, account isolation, and safety checks.
 
-## 开始开发
+## Start developing
 
 ```bash
 uv sync --frozen --extra web
@@ -11,47 +11,49 @@ node --check src/seatmux/static/app.js
 bash -n seatmux.sh
 ```
 
-使用独立状态目录和随机端口调试，不要用日常账号目录做测试：
+Use a separate state directory and an ephemeral port, never your everyday account directory:
 
 ```bash
 .venv/bin/python -m seatmux --home /tmp/seatmux-development ui --port 0 --no-open
 ```
 
-这会启动空的本机控制台，不会自动登记账号、认证或生成任务。网页使用原生 HTML/CSS/JavaScript，没有 Node 构建步骤和 CDN 依赖。端口仅监听 loopback，不应通过反代对外开放。
+This starts an empty local console without registering accounts, authenticating, or generating tasks. The interface uses native HTML/CSS/JavaScript, with no Node build step or CDN dependency. It listens only on loopback; do not expose it through a public reverse proxy.
 
-## 测试修改
+## Test changes
 
-优先运行与改动相关的测试，每批不超过三个文件。完整分批命令见 README 的“开发与测试”，CI 使用同样的测试入口。
+Run relevant tests in batches of no more than three files. The [usage guide](docs/usage.md#development-and-testing) provides batch commands; CI uses the same entry points.
 
 ```bash
-# 临时状态不能放在官方凭证目录或其他受保护目录内
+# Keep temporary state outside official credential and other protected directories.
 export TMPDIR=/tmp
-# 额度与调度
+# Quota and scheduling
 .venv/bin/pytest -q tests/test_operations.py tests/test_jobs.py tests/test_web.py
 
-# 用户界面（需预先安装 Chromium）
+# User interface; requires an existing Chromium installation
 SEATMUX_BROWSER=/path/to/chromium .venv/bin/pytest -q tests/test_browser.py tests/test_browser_concurrency.py
 ```
 
-浏览器测试自行创建临时服务、状态、工作区和假 CLI，执行完会关闭自有服务/浏览器。`SEATMUX_SCREENSHOTS` 可指定截图输出目录；未设置时截图在 pytest 的临时目录。它们只证明本机集成行为，不证明真实厂商认证、额度或模型可用。
+Browser tests create temporary services, state, workspaces, and synthetic CLIs, then close their own services and browsers. Set `SEATMUX_SCREENSHOTS` to retain screenshots in a chosen directory; otherwise they use pytest temporary storage. These tests establish local integration behavior, not real provider authentication, quota, or model availability.
 
-提交 UI 修改时检查明暗主题、约 390px 手机宽度、长名称/输出、键盘焦点、空态和失败状态。状态不能只依赖颜色；未知额度不能显示为满额或 0%。避免轮询大体积正文和重建用户正在编辑的表单。
+For interface changes, check light and dark themes, phone widths around 390 px, long names and output, keyboard focus, empty states, and failures. Do not convey status through color alone. Unknown quota must not appear as full or zero. Avoid polling large bodies or rebuilding forms while users edit them.
 
-## 关键边界
+Use English for owned documentation, skills, prompts, interface text, diagnostics, comments, and ordinary fixtures. Keep deliberate Unicode payload coverage, stable identifiers, and original third-party legal notices intact.
 
-- Web 和 CLI 复用 `operations.py`；账号的唯一并发事实来源是 `Store.reserve()/release()` 的 SQLite 短事务租约。
-- Web `Jobs` 只负责本进程的运行槽位、FIFO 队列和会话内结果；额度池单独约束查询并合并在途请求。不要把进程内预算描述为整机上限。
-- 子进程必须使用现有 runtime 的超时、输出限制和进程组回收；新取消路径应有可推翻错误实现的测试。
-- 不保存 prompt/response 到数据库或浏览器持久存储，不接收密码、token、验证码或 OAuth code。
-- 不静默安装官方 CLI，不自动登录、切换供应商、付费回退或重放可能产生副作用的任务。
-- 实际复用第三方源码时保留其许可证和版权；仅参考设计时不要声称使用了未引入的依赖。
+## Essential boundaries
 
-## 提交问题与 PR
+- Web and CLI share `operations.py`. SQLite short-transaction leases through `Store.reserve()/release()` are the sole source of account concurrency state.
+- Web `Jobs` owns only this process's execution slots, FIFO queues, and session results. Quota queries have a separate budget and coalesce in-flight checks. A process-local budget is not a machine-wide limit.
+- Subprocesses must use the existing runtime's timeouts, output limits, and process-group cleanup. New cancellation paths need tests that would fail with an incorrect implementation.
+- Never persist prompts or responses in the database or browser storage. Do not accept passwords, tokens, verification codes, or OAuth codes.
+- Do not silently install official CLIs, sign in, switch providers, enable paid fallback, or replay tasks that may have side effects.
+- Preserve licenses and copyright when reusing third-party source. Design references do not imply dependencies that were never added.
 
-说明复现步骤、预期/实际结果、操作系统和 CLI 版本，并列出实际运行的验证。未执行或跳过的测试应明确标注。截图请使用合成数据，清除本机路径和账号信息。
+## Issues and pull requests
 
-**不要上传 profile、状态数据库、凭证、原始认证日志或包含私人任务正文的截图。** 涉及凭证泄露或安全边界的问题，不要在公开 issue 中发布可利用细节；先通过维护者提供的私密渠道沟通，未找到渠道时只提交不含敏感细节的联系请求。
+Include reproduction steps, expected and actual behavior, operating system and CLI versions, and the checks actually run. Identify unrun or skipped tests. Use synthetic screenshots and remove private paths and account details.
 
-## 实现参考
+**Never upload profiles, state databases, credentials, raw authentication logs, or screenshots containing private task bodies.** For credential exposure or security-boundary issues, avoid posting exploitable details publicly. Use a private channel supplied by the maintainer; if none is available, submit only a contact request without sensitive details.
 
-并发生命周期参考 [FastAPI lifespan](https://fastapi.tiangolo.com/advanced/events/)；任务可观察性调研了 [fastapi-jobs](https://github.com/stackadnan/fastapi-jobs) 和 [fastapi-bgtasks-dashboard](https://github.com/Harshil-Jani/fastapi-bgtasks-dashboard)，但未引入其 worker、存储或自动重放机制。界面信息层级参考了 [Tabler 的布局与可访问性说明](https://docs.tabler.io/ui/layout/page-layouts)，未引入其框架、插件或远程资源。
+## Implementation references
+
+Concurrency lifecycle follows [FastAPI lifespan](https://fastapi.tiangolo.com/advanced/events/). Task-observability research included [fastapi-jobs](https://github.com/stackadnan/fastapi-jobs) and [fastapi-bgtasks-dashboard](https://github.com/Harshil-Jani/fastapi-bgtasks-dashboard), without adopting their workers, storage, or automatic replay. Interface hierarchy draws on [Tabler layout and accessibility guidance](https://docs.tabler.io/ui/layout/page-layouts), without adding its framework, plugins, or remote resources.

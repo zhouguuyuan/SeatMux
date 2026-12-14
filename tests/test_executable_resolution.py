@@ -1,4 +1,4 @@
-"""服务PATH缺少用户安装目录时，默认CLI发现仍遵守显式配置和可执行位。"""
+"""CLI discovery still respects explicit configuration and executable bits when service PATH lacks user install directories."""
 from pathlib import Path
 
 import pytest

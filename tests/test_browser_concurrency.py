@@ -1,4 +1,4 @@
-"""通过真实本机服务验证多任务交互；额度为受控假查询，执行仅调用自建 CLI。"""
+"""Exercise multitask interaction through a real local service with controlled quota and synthetic CLIs only."""
 
 import asyncio
 import os
@@ -12,7 +12,7 @@ from seatmux.models import Account
 from seatmux.store import Store
 
 pytestmark = pytest.mark.skipif(
-    not os.environ.get("SEATMUX_BROWSER"), reason="需指定本机 Chromium，不下载浏览器"
+    not os.environ.get("SEATMUX_BROWSER"), reason="Provide local Chromium; no browser download"
 )
 
 
@@ -33,7 +33,7 @@ async def test_concurrent_workspace_progress_polling_and_accessibility(tmp_path)
         "prompt = sys.stdin.read()\n"
         "while not (cwd / ('release-' + name)).exists(): time.sleep(.03)\n"
         "print(json.dumps({'type': 'item.completed', 'item': "
-        "{'type': 'agent_message', 'text': '合成 CLI 输出：' + prompt}}))\n"
+        "{'type': 'agent_message', 'text': 'Synthetic CLI output: ' + prompt}}))\n"
         "print(json.dumps({'type': 'turn.completed', 'usage': "
         "{'input_tokens': 12, 'output_tokens': 4}}))\n"
     )
@@ -44,7 +44,7 @@ async def test_concurrent_workspace_progress_polling_and_accessibility(tmp_path)
             name = f"quota{index}"
             store.add_account(Account(
                 name, "antigravity", profile=str(home / "profiles" / name),
-                label=f"演示额度账号 {index + 1}",
+                label=f"Demo quota account {index + 1}",
             ))
         for index in range(3):
             name = f"code{index}"
@@ -52,14 +52,14 @@ async def test_concurrent_workspace_progress_polling_and_accessibility(tmp_path)
             profile.mkdir(parents=True, mode=0o700)
             store.add_account(Account(
                 name, "codex", profile=str(profile), executable=str(binary),
-                label=f"演示开发账号 {index + 1}",
+                label=f"Demo development account {index + 1}",
             ))
     finally:
         store.close()
     from seatmux.settings import update_settings
-    # 显式用两路生成验证排队；额度拥有独立预算，不再占据生成槽。
+    # Use two explicit generation slots to test queueing; quota has a separate budget and does not consume generation slots.
     update_settings(home, {"task_parallelism": 2, "health_interval": 3600})
-    # 补丁仅存在于本次隔离子进程，不修改应用代码，不连接厂商。
+    # Patches exist only in this isolated subprocess, without application edits or provider connections.
     source = (
         "import asyncio, sys\nfrom pathlib import Path\n"
         "from seatmux import operations\n"
@@ -110,14 +110,14 @@ async def test_concurrent_workspace_progress_polling_and_accessibility(tmp_path)
             await page.locator('#setting-quota_transport').select_option('cli')
             await page.locator('#setting-task_parallelism').fill('9')
             await page.locator('#settings-form button').click()
-            await expect(page.locator('#settings-status')).to_contain_text('设置已保存')
+            await expect(page.locator('#settings-status')).to_contain_text('Settings saved')
             saved = (await (await page.request.get(url + 'api/settings')).json())['settings']
             assert saved['task_parallelism'] == 9 and saved['quota_transport'] == 'cli'
             await page.locator('#setting-quota_transport').select_option('auto')
             await page.locator('#setting-task_parallelism').fill('2')
             async with page.expect_response(lambda r: '/api/settings' in r.url and r.request.method == 'PATCH'):
                 await page.locator('#settings-form button').click()
-            # 模拟静态文件已更新、常驻后端尚未重启；旧API不能收到不支持的新设置。
+            # Simulate updated static files with an old running backend; do not send unsupported settings to the old API.
             async def legacy_settings(route):
                 if route.request.method != 'GET':
                     await route.continue_()
@@ -144,18 +144,18 @@ async def test_concurrent_workspace_progress_polling_and_accessibility(tmp_path)
             await expect(page.locator('#run-agent option')).to_have_count(3)
             assert await page.locator('#run-agent option[value="gemini"]').count() == 0
             await navigate("accounts")
-            await page.locator('#account-search').fill('演示开发账号 1')
+            await page.locator('#account-search').fill('Demo development account 1')
             async with page.expect_response(lambda r: '/api/accounts/code0/verify' in r.url and r.request.method == 'POST'):
                 await page.locator('.verify-action').click()
-            await expect(page.locator('.verification-note')).to_contain_text('官方 OAuth 已核实')
+            await expect(page.locator('.verification-note')).to_contain_text('Official OAuth verified')
             await page.locator('.account-check').check()
             async with page.expect_response(lambda r: '/api/accounts/code0/verify' in r.url and r.request.method == 'POST'):
                 await page.locator('#batch-verify').click()
-            await expect(page.locator('#batch-results')).to_contain_text('已提交')
+            await expect(page.locator('#batch-results')).to_contain_text('Submitted')
             await page.locator('#clear-account-selection').click()
             await page.locator('#account-search').fill('')
             await navigate("quota")
-            # 浏览器不再生产自动刷新；本例显式手动刷新，服务端定时检查另有回归。
+            # The browser no longer owns automatic refresh; refresh manually here, with separate server-periodic-check coverage.
             await page.locator('#refresh-quota-all').click()
             await expect(page.locator('#quota-busy-note')).to_contain_text('0/6')
             jobs = (await (await page.request.get(url + 'api/jobs')).json())['jobs']
@@ -166,9 +166,9 @@ async def test_concurrent_workspace_progress_polling_and_accessibility(tmp_path)
                 await asyncio.sleep(.03)
             assert len(list(workspace.glob('probe-quota*'))) == 3
             await expect(page.locator('#quota-grid')).not_to_contain_text('0%')
-            # 刷新还在等待时，导航与搜索正常工作。
+            # Navigation and search work while refresh is pending.
             await navigate("accounts")
-            await page.locator("#account-search").fill("演示开发")
+            await page.locator("#account-search").fill("Demo development")
             await expect(page.locator("#account-grid .account-card")).to_have_count(3)
             await page.locator("#account-search").fill("")
             await navigate("run")
@@ -193,22 +193,22 @@ async def test_concurrent_workspace_progress_polling_and_accessibility(tmp_path)
             first_card = page.locator(f'[data-job-id="{first}"]')
             second_card = page.locator(f'[data-job-id="{second}"]')
             queued_card = page.locator(f'[data-job-id="{queued}"]')
-            await expect(first_card.locator(".job-result")).to_have_text("运行中")
-            await expect(second_card.locator(".job-result")).to_have_text("运行中")
-            await expect(queued_card.locator(".job-result")).to_have_text("排队中")
+            await expect(first_card.locator(".job-result")).to_have_text("Running")
+            await expect(second_card.locator(".job-result")).to_have_text("Running")
+            await expect(queued_card.locator(".job-result")).to_have_text("Queued")
             jobs = (await (await page.request.get(url + 'api/jobs')).json())['jobs']
             assert sum(job['status'] == 'running' for job in jobs) == 3
             assert sum(job['status'] == 'queued' for job in jobs) == 1
             await queued_card.locator(".cancel-job").click()
-            await expect(queued_card.locator(".job-result")).to_have_text("已取消")
+            await expect(queued_card.locator(".job-result")).to_have_text("Cancelled")
             assert not (workspace / "started-code2").exists()
             await first_card.locator(".cancel-job").click()
-            await expect(first_card.locator(".job-result")).to_have_text("已取消")
-            await expect(second_card.locator(".job-result")).to_have_text("运行中")
+            await expect(first_card.locator(".job-result")).to_have_text("Cancelled")
+            await expect(second_card.locator(".job-result")).to_have_text("Running")
             pid = int((workspace / "started-code1").read_text())
             assert Path(f"/proc/{pid}").exists()
 
-            # 先放行第一批，后三项仍等待，页面必须有真实的中间进度。
+            # Release the first batch while three items wait; the page must show real intermediate progress.
             for index in range(3):
                 (workspace / f"release-quota{index}").touch()
             await navigate('quota')
@@ -221,7 +221,8 @@ async def test_concurrent_workspace_progress_polling_and_accessibility(tmp_path)
                 await expect(page.locator(f'#quota-grid [data-account="quota{index}"]')).not_to_contain_text('72%')
             screenshots = Path(os.environ.get('SEATMUX_SCREENSHOTS', str(tmp_path)))
             screenshots.mkdir(parents=True, exist_ok=True)
-            await page.screenshot(path=str(screenshots / 'quota-partial-synthetic.png'), full_page=True)
+            for name in ('quota-partial-synthetic.png', 'ux-quota-progress.png'):
+                await page.screenshot(path=str(screenshots / name), full_page=True)
             for index in range(3, 6):
                 (workspace / f'release-quota{index}').touch()
             await expect(page.locator('#quota-busy-note')).not_to_be_visible(timeout=10000)
@@ -229,7 +230,7 @@ async def test_concurrent_workspace_progress_polling_and_accessibility(tmp_path)
             assert (await (await page.request.get(url + 'api/jobs/' + quota_id)).json())['job']['status'] == 'success'
             await navigate('run')
 
-            # 慢 GET 超过轮询间隔，仍只允许一份在途任务摘要请求。
+            # Even when a GET exceeds the polling interval, allow only one in-flight task-summary request.
             active = peak = calls = 0
 
             async def slow_jobs(route):
@@ -249,26 +250,26 @@ async def test_concurrent_workspace_progress_polling_and_accessibility(tmp_path)
             await page.wait_for_timeout(3500)
             assert calls >= 2 and peak == 1
             await page.unroute_all(behavior="wait")
-            # 正文只在当前内存中，搜索/导航/轮询没有破坏编辑。
+            # Bodies remain in current memory; search, navigation, and polling must preserve edits.
             await expect(page.locator("#run-prompt")).to_have_value("HOLD_SYNTHETIC")
             (workspace / "release-code1").touch()
-            await expect(second_card.locator(".job-result")).to_have_text("已完成", timeout=10000)
+            await expect(second_card.locator(".job-result")).to_have_text("Completed", timeout=10000)
             await second_card.locator('.open-reply').click()
-            await expect(page.locator('#run-result-body')).to_contain_text('合成 CLI 输出')
+            await expect(page.locator('#run-result-body')).to_contain_text('Synthetic CLI output')
             await page.locator('#run-copy').click()
             assert 'HOLD_SYNTHETIC' in await page.evaluate('navigator.clipboard.readText()')
-            await page.locator('#run-prompt').fill('另一个草稿')
+            await page.locator('#run-prompt').fill('Another draft')
             await page.locator('#run-retry').click()
             await expect(page.locator('#run-prompt')).to_have_value('HOLD_SYNTHETIC')
             assert await page.locator('#job-list .job-card').count() == 3
             assert "HOLD_SYNTHETIC" not in await page.evaluate(
                 "JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)])"
             )
-            # 文档截图全部为合成演示数据，表单不展示机器上的临时绝对路径。
+            # Documentation screenshots use synthetic demo data; forms omit machine-specific temporary absolute paths.
             await page.locator("#run-cwd").fill("/path/to/your-project")
             await expect(page.locator('#run-cwd-summary')).to_have_text('/path/to/your-project')
             await page.locator('#run-advanced summary').click()
-            await page.locator("#run-prompt").fill("检查项目的测试与构建，汇总需要处理的问题。")
+            await page.locator("#run-prompt").fill("Review the project tests and build, then summarize issues to address.")
             await page.locator("#toast-region").evaluate("node => node.replaceChildren()")
             screenshots = Path(os.environ.get("SEATMUX_SCREENSHOTS", str(tmp_path)))
             screenshots.mkdir(parents=True, exist_ok=True)
@@ -278,6 +279,7 @@ async def test_concurrent_workspace_progress_polling_and_accessibility(tmp_path)
                 await page.screenshot(path=str(screenshots / name), full_page=True, animations="disabled")
 
             await capture("tasks-dark.png")
+            await capture("ux-workbench-dark.png")
             await navigate('quota')
             await capture('quota-dark.png')
             await navigate("accounts")
@@ -287,6 +289,7 @@ async def test_concurrent_workspace_progress_polling_and_accessibility(tmp_path)
             await page.locator("#theme-toggle").click()
             await navigate("run")
             await capture("tasks-light.png")
+            await capture("ux-workbench-light.png")
             await navigate("history")
             await expect(page.locator("#history-table-body tr")).to_have_count(2)
             await page.set_viewport_size({"width": 390, "height": 844})
@@ -297,6 +300,10 @@ async def test_concurrent_workspace_progress_polling_and_accessibility(tmp_path)
             await expect(page.locator("#sidebar-open")).to_be_focused()
             assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             await page.screenshot(path=str(screenshots / "history-mobile.png"), full_page=True, animations="disabled")
+            await page.locator("#sidebar-open").click()
+            await navigate("run")
+            await capture("ux-mobile.png")
+            assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert not errors, errors
             await browser.close()
             browser = None

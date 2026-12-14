@@ -20,7 +20,7 @@ print(json.dumps(sys.argv[1:]))
 
 
 def _fake_launcher(tmp_path, name="checkout with spaces"):
-    """真实结构的最小 checkout：pyvenv.cfg + 指向基础解释器的 python 符号链接 + uv 式可编辑 .pth。"""
+    """Minimal realistic checkout: pyvenv.cfg, a python symlink to the base interpreter, and a uv-style editable .pth."""
     root = tmp_path / name
     (root / "src" / "seatmux").mkdir(parents=True)
     shutil.copy2(ROOT / "seatmux.sh", root / "seatmux.sh")
@@ -87,7 +87,7 @@ def test_launcher_reuses_existing_environment_without_sync(tmp_path):
     assert _uv_calls(tmp_path) == []
 
 
-@pytest.mark.parametrize("args", [[], ["status"], ["run", "--prompt", "literal; 多行\n不执行 shell"]])
+@pytest.mark.parametrize("args", [[], ["status"], ["run", "--prompt", "literal; multiple lines\nnever execute a shell"]])
 def test_daily_commands_need_no_uv_and_preserve_argv(tmp_path, args):
     root, fake_bin = _fake_launcher(tmp_path)
     result = _run(root, fake_bin, tmp_path, *args, cwd=tmp_path.parent)
@@ -113,7 +113,7 @@ def test_help_without_venv_uses_source_offline_or_explains_missing_python(tmp_pa
     assert json.loads(ok.stdout) == ["-h"]
     missing = _run(root, fake_bin, tmp_path, "--help", extra_env={"PYTHON": "/nonexistent/python3"})
     assert missing.returncode == 127
-    assert "离线帮助需要 Python 3.11+" in missing.stderr
+    assert "Offline help requires Python 3.11+" in missing.stderr
     assert missing.stdout == ""
     assert _uv_calls(tmp_path) == []
 
@@ -145,12 +145,12 @@ def test_relocated_checkout_resyncs_once_then_starts(tmp_path):
     root = tmp_path / "new place"
     shutil.move(old_root, root)
     pth = root / ".venv" / SITE / "_seatmux.pth"
-    # 模拟 uv 把可编辑安装重新指向新路径。
+    # Simulate uv repointing the editable installation to a new path.
     _write_uv(fake_bin, sync_body=f"printf '%s\\n' '{root / 'src'}' > '{pth}'; exit 0")
     result = _run(root, fake_bin, tmp_path, "status")
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == ["status"]
-    assert "检测到虚拟环境不可用" in result.stderr and "其他 checkout" in result.stderr
+    assert "Virtual environment unusable" in result.stderr and "another checkout" in result.stderr
     calls = _uv_calls(tmp_path)
     assert len(calls) == 1 and calls[0].startswith("sync ")
     assert "--frozen" in calls[0] and "--no-python-downloads" in calls[0]
@@ -166,15 +166,15 @@ def test_invalid_venv_python_resyncs_and_reports_unrepaired_env(tmp_path):
     repaired = _run(root, fake_bin, tmp_path, "status")
     assert repaired.returncode == 0, repaired.stderr
     assert json.loads(repaired.stdout) == ["status"]
-    assert "未找到可执行的" in repaired.stderr
+    assert "no executable" in repaired.stderr
 
     venv_python.unlink()
     venv_python.symlink_to("/nonexistent/python3.11")
-    _write_uv(fake_bin)  # uv 报告成功但没有修好：必须真实失败，不能启动。
+    _write_uv(fake_bin)  # uv reports success without repairing the environment: fail truthfully and do not launch.
     broken = _run(root, fake_bin, tmp_path, "status")
     assert broken.returncode == 70
     assert broken.stdout == ""
-    assert "虚拟环境仍不可用" in broken.stderr and "install 重建" in broken.stderr
+    assert "virtual environment is still unusable" in broken.stderr and "install to rebuild" in broken.stderr
     assert (tmp_path / "launch.log").read_text().splitlines() == ["status"]
 
 
@@ -186,7 +186,7 @@ def test_sync_failure_keeps_status_and_gives_dependency_advice(tmp_path):
     assert result.returncode == 23
     assert result.stdout == ""
     assert "error: network unreachable" in result.stderr
-    assert "依赖同步失败（uv 退出码 23）" in result.stderr and "网络/代理" in result.stderr
+    assert "Dependency sync failed (uv exit code 23)" in result.stderr and "network/proxy" in result.stderr
     assert not (tmp_path / "launch.log").exists()
 
 
@@ -197,7 +197,7 @@ def test_sync_failure_without_python_explains_python_requirement(tmp_path):
     result = _run(root, fake_bin, tmp_path, "status")
     assert result.returncode == 2
     assert result.stdout == ""
-    assert "未找到可用的 Python 3.11+" in result.stderr
+    assert "no usable Python 3.11+ was found" in result.stderr
     assert [c.split()[0] for c in _uv_calls(tmp_path)] == ["sync", "python"]
 
 
@@ -207,7 +207,7 @@ def test_missing_uv_on_first_run_is_explained(tmp_path):
     result = _run(root, fake_bin, tmp_path, "status")
     assert result.returncode == 69
     assert result.stdout == ""
-    assert "需要 uv 和 Python 3.11+" in result.stderr
+    assert "requires uv and Python 3.11+" in result.stderr
 
 
 def test_install_always_syncs_and_update_forwards_without_extra_sync(tmp_path):

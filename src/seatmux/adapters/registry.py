@@ -1,4 +1,4 @@
-"""三家官方 CLI 入口；安装、登录状态与真实运行分别验证。"""
+"""Entry points for the three official CLIs; installation, sign-in state, and real runs are verified separately."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ AGENTS = {
         "antigravity", ("agy",), "acp", ("acp",),
         ("acp", "--login"), quota_supported=True,
         install_url="https://antigravity.google/docs/cli/overview/",
-        note="managed 使用 Linux/bwrap 隔离；通过官方 /usage 检查远程额度，不回退宿主会话。",
-        login_hint="在官方浏览器完成 Google OAuth 认证；managed 不转发宿主 keyring，结束后检查官方 /usage。",
+        note="managed uses Linux/bwrap isolation; remote quota is checked through official /usage, never falling back to the host session.",
+        login_hint="Complete Google OAuth in the official browser flow; managed does not forward the host keyring. Check official /usage afterwards.",
         login_url="https://antigravity.google/docs/install/",
         login_mode="browser",
         auth_hosts=("accounts.google.com/o/oauth2", "accounts.google.com/signin/oauth"),
@@ -22,8 +22,8 @@ AGENTS = {
         "claude", ("claude",), "native", ("--print", "--output-format", "json"),
         ("auth", "login", "--claudeai"), "CLAUDE_CONFIG_DIR", True,
         install_url="https://code.claude.com/docs/en/setup",
-        note="原生 print JSON；CLAUDE_CONFIG_DIR 隔离；auth status 检查登录态，不代表生成或额度验收。",
-        login_hint="按官方认证流程完成登录；此账号的CLAUDE_CONFIG_DIR profile仅用于边界隔离。",
+        note="Native print JSON; CLAUDE_CONFIG_DIR isolation; auth status checks sign-in state, not generation or quota acceptance.",
+        login_hint="Sign in through the official authentication flow; this account's CLAUDE_CONFIG_DIR profile is used only for isolation.",
         login_url="https://code.claude.com/docs/en/authentication",
         login_mode="browser",
         auth_hosts=("claude.ai/oauth", "claude.ai/login"),
@@ -32,8 +32,8 @@ AGENTS = {
         "codex", ("codex",), "native", ("exec", "--json", "--ignore-user-config"),
         ("login",), "CODEX_HOME", True,
         install_url="https://developers.openai.com/codex/cli/",
-        note="原生 exec JSONL；CODEX_HOME 隔离；login status 检查登录态，不代表生成或额度验收。",
-        login_hint="按官方认证流程完成登录；此账号的CODEX_HOME profile仅用于边界隔离。",
+        note="Native exec JSONL; CODEX_HOME isolation; login status checks sign-in state, not generation or quota acceptance.",
+        login_hint="Sign in through the official authentication flow; this account's CODEX_HOME profile is used only for isolation.",
         login_url="https://developers.openai.com/codex/auth/",
         login_mode="browser",
         auth_hosts=("auth.openai.com/oauth", "chatgpt.com/auth"),
@@ -48,7 +48,7 @@ def get_agent(name: str) -> AgentSpec:
         return AGENTS[key]
     except KeyError:
         raise SeatMuxError(
-            "unknown_agent", f"未支持的Agent {name!r}；当前仅支持 agy、cc、codex"
+            "unknown_agent", f"Unsupported agent {name!r}; only agy, cc, and codex are supported"
         ) from None
 
 
@@ -58,12 +58,12 @@ def resolve_executable(spec: AgentSpec, account: Account | None = None) -> str:
         if candidate:
             resolved = shutil.which(candidate)
             if not resolved and not (account and account.executable) and Path(candidate).name == candidate:
-                # 用户服务PATH可能不含官方CLI的默认用户安装目录；显式配置绝不回退。
+                # A user service PATH may lack the official CLI's default user install directory; explicit configuration never falls back.
                 resolved = shutil.which(str(Path.home() / ".local" / "bin" / candidate))
             if resolved:
                 return str(Path(resolved).absolute())
     raise SeatMuxError(
-        "agent_not_installed", f"未找到官方 {spec.name} CLI；安装说明：{spec.install_url}", 69
+        "agent_not_installed", f"Official {spec.name} CLI not found; installation: {spec.install_url}", 69
     )
 
 
@@ -71,13 +71,13 @@ def validate_account(
     spec: AgentSpec, account: Account, *, state_home=None, protected_paths=()
 ) -> None:
     if spec.name != account.agent:
-        raise SeatMuxError("account_agent_mismatch", "账号不属于所选Agent")
+        raise SeatMuxError("account_agent_mismatch", "Account does not belong to the selected agent")
     if not account.enabled:
-        raise SeatMuxError("account_disabled", f"账号 {account.name} 已停用")
+        raise SeatMuxError("account_disabled", f"Account {account.name} is disabled")
     if account.mode != "managed":
-        raise SeatMuxError("oauth_profile_required", "旧current会话仅保留记录；请创建独立OAuth账号。")
+        raise SeatMuxError("oauth_profile_required", "Legacy current sessions are kept for record only; create an independent OAuth account.")
     if account.allowed_env:
-        raise SeatMuxError("oauth_env_forbidden", "OAuth-only不接受认证环境放行。")
+        raise SeatMuxError("oauth_env_forbidden", "OAuth-only does not accept authentication environment overrides.")
     from seatmux.models import validate_parallel_limit
 
     validate_parallel_limit(account)
@@ -86,6 +86,6 @@ def validate_account(
     validate_profile(account, state_home, protected_paths=protected_paths)
     if spec.name == "antigravity":
         if not available():
-            raise SeatMuxError("auth_isolation_unavailable", "agy需要Linux/bwrap；不会回退宿主会话。")
+            raise SeatMuxError("auth_isolation_unavailable", "agy requires Linux/bwrap; it never falls back to the host session.")
     elif not spec.profile_supported or not spec.profile_env:
-        raise SeatMuxError("auth_isolation_unavailable", "缺少独立OAuth profile选择器。")
+        raise SeatMuxError("auth_isolation_unavailable", "Missing independent OAuth profile selector.")

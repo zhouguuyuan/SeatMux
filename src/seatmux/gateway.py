@@ -1,4 +1,4 @@
-"""共享 Web 调度预算的两种一键调用接口；不建立账号或会话镜像。"""
+"""Two one-request interfaces that share the Web scheduling budget; no account or session mirror is created."""
 
 from __future__ import annotations
 
@@ -70,11 +70,11 @@ async def body(request):
         value = await request.json()
         if not isinstance(value, dict):
             raise ValueError
-        # JSON 的 NaN/Infinity 扩展不能进入模型或工具参数。
+        # JSON NaN/Infinity extensions must not reach model or tool arguments.
         json.dumps(value, allow_nan=False)
         return value
     except (ValueError, UnicodeError):
-        raise SeatMuxError("invalid_request", "请求须为有限数值的合法 JSON 对象", 2) from None
+        raise SeatMuxError("invalid_request", "Request must be a valid JSON object with finite numbers", 2) from None
 
 
 async def disconnected(request):
@@ -85,7 +85,7 @@ async def disconnected(request):
 
 
 async def wait_request(request, jobs, key, deadline, *, ready=None):
-    """服务端等待终态或准备就绪，不让客户端轮询；断开只取消本请求。"""
+    """The server waits for a terminal or ready state so clients need not poll; disconnecting cancels only this request."""
     finished = asyncio.ensure_future(jobs.wait(key))
     lost = asyncio.create_task(disconnected(request))
     try:
@@ -97,10 +97,10 @@ async def wait_request(request, jobs, key, deadline, *, ready=None):
         if finished in done:
             return await finished
         if lost in done:
-            raise SeatMuxError("cancelled", "调用方已断开；本次任务已取消，不会重放")
+            raise SeatMuxError("cancelled", "Caller disconnected; this task was cancelled and will not be replayed")
         if ready is not None and ready in done:
             return None
-        raise SeatMuxError("timeout", "总时限已到；不自动重派可能已产生副作用的任务")
+        raise SeatMuxError("timeout", "Overall deadline reached; tasks that may have had side effects are not redispatched automatically")
     except BaseException:
         with anyio.CancelScope(shield=True):
             await jobs.cancel(key)
@@ -115,7 +115,7 @@ async def wait_request(request, jobs, key, deadline, *, ready=None):
 def row_error(row):
     if row["status"] == "success":
         return None
-    error = row.get("error") or {"code": "operation_failed", "message": "任务未完成"}
+    error = row.get("error") or {"code": "operation_failed", "message": "Task did not complete"}
     return failure(error["code"], error["message"])
 
 
@@ -135,13 +135,13 @@ async def stream_result(chat, ident, jobs, key, events, deadline):
                 timeout=max(0, deadline - asyncio.get_running_loop().time()),
                 return_when=asyncio.FIRST_COMPLETED)
             if not done:
-                raise SeatMuxError("timeout", "模型请求总时限已到")
+                raise SeatMuxError("timeout", "Model request deadline reached")
             if incoming in done:
                 yield _sse(model_api.chunk(chat, ident, {"content": incoming.result()["text"]}))
                 incoming = None
             if finished in done:
                 row = await finished
-                # 排空已观测文本；工具调用只在真实清理通过之后返回。
+                # Drain observed text; tool calls are returned only after real cleanup succeeds.
                 if incoming is not None:
                     if incoming.done():
                         yield _sse(model_api.chunk(chat, ident, {"content": incoming.result()["text"]}))
@@ -152,7 +152,7 @@ async def stream_result(chat, ident, jobs, key, events, deadline):
                 while not events.empty():
                     yield _sse(model_api.chunk(chat, ident, {"content": events.get_nowait()["text"]}))
                 if row["status"] != "success":
-                    error = row.get("error") or {"code": "operation_failed", "message": "模型请求失败"}
+                    error = row.get("error") or {"code": "operation_failed", "message": "Model request failed"}
                     yield _sse(error_body(error["code"], error["message"]))
                     return
                 turn = row["result"]["turn"]
@@ -172,7 +172,7 @@ async def stream_result(chat, ident, jobs, key, events, deadline):
     except SeatMuxError as exc:
         yield _sse(error_body(exc.code, exc.message))
     finally:
-        # Starlette 在断开时使用 AnyIO level cancellation；清理不能在下一次 await 再被打断。
+        # Starlette uses AnyIO level cancellation on disconnect; cleanup must not be interrupted again at the next await.
         with anyio.CancelScope(shield=True):
             for task in (finished, incoming):
                 if task is not None:
@@ -196,21 +196,21 @@ def mount_gateway(app, home, jobs, quota_pool):
             try:
                 data = TaskInput.model_validate(value)
             except ValidationError:
-                raise SeatMuxError("invalid_request", "任务需要 prompt/cwd，可选 agent/model/timeout；不接受账号或认证参数", 2) from None
+                raise SeatMuxError("invalid_request", "A task requires prompt/cwd, with optional agent/model/timeout; account or authentication parameters are not accepted", 2) from None
             if not data.prompt.strip():
-                raise SeatMuxError("prompt_required", "任务不能为空", 2)
+                raise SeatMuxError("prompt_required", "Task cannot be empty", 2)
             spec = get_agent(data.agent)
             if data.allowed_tools and spec.backend != "acp":
-                raise SeatMuxError("unsupported_parameter", "allowed_tools 仅适用于 agy ACP；不会放宽其他 CLI 权限", 2)
+                raise SeatMuxError("unsupported_parameter", "allowed_tools applies only to agy ACP; other CLI permissions are never relaxed", 2)
             if any(not name or len(name) > 200 for name in data.allowed_tools):
-                raise SeatMuxError("invalid_request", "allowed_tools 需要非空的精确工具名，最长200字符", 2)
+                raise SeatMuxError("invalid_request", "allowed_tools requires non-empty exact tool names of at most 200 characters", 2)
             deadline = asyncio.get_running_loop().time() + data.timeout
             model = data.model or DEFAULT_MODELS.get(spec.name)
 
             async def operation(store):
                 remaining = deadline - asyncio.get_running_loop().time()
                 if remaining <= 0:
-                    raise SeatMuxError("timeout", "等待运行槽位时已超时；未启动业务任务")
+                    raise SeatMuxError("timeout", "Timed out waiting for a run slot; no business task was started")
                 workspace = _safe_workspace(data.cwd, state_home=store.home,
                     profile=store.home / "profiles", protected_paths=protected_paths(store))
                 run = RunRequest(spec.name, data.prompt, model, "auto", str(workspace), remaining,
@@ -250,7 +250,7 @@ def mount_gateway(app, home, jobs, quota_pool):
             async def operation(store):
                 remaining = deadline - asyncio.get_running_loop().time()
                 if remaining <= 0:
-                    raise SeatMuxError("timeout", "等待运行槽位时已超时；未启动模型请求")
+                    raise SeatMuxError("timeout", "Timed out waiting for a run slot; no model request was started")
                 initial = replace(chat, timeout=remaining).initial()
                 work = asyncio.create_task(execute_model(store, initial, None, emit,
                     single_turn=True, quota_pool=quota_pool))
@@ -258,7 +258,7 @@ def mount_gateway(app, home, jobs, quota_pool):
                 try:
                     done, _ = await asyncio.wait({work, full}, return_when=asyncio.FIRST_COMPLETED)
                     if full in done:
-                        raise SeatMuxError("slow_consumer", "流式消费者过慢，输出缓存已满；本请求已停止")
+                        raise SeatMuxError("slow_consumer", "Stream consumer too slow and the output buffer is full; this request was stopped")
                     turn = await work
                     return {"status": turn.result.status, "error": turn.result.error, "turn": turn}
                 finally:

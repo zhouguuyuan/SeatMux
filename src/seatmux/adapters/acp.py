@@ -1,4 +1,4 @@
-"""通过官方ACP SDK执行已解析的原生CLI；不处理OAuth。"""
+"""Run the resolved native CLI through the official ACP SDK; OAuth is not handled here."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ MAX_TEXT_BYTES = 8 * 1024 * 1024
 
 
 class _Client:
-    """只公布已经实现的客户端能力；文本缓存有明确上限。"""
+    """Advertise only implemented client capabilities; the text buffer has an explicit limit."""
 
     def __init__(self, permission_handler=None, allowed_tools=()) -> None:
         self.permission_handler = permission_handler
@@ -59,13 +59,13 @@ class _Client:
 
         selected = None
         name = getattr(tool_call, "name", None)
-        # '*' 表示调用方已授权本任务的原生工具，不维护另一份 agy 工具白名单。
-        # 仍只消费代理实际提供的 allow_once；原生拒绝和隔离限制不变。
+        # '*' means the caller authorized this task's native tools; no separate agy tool allowlist is maintained.
+        # Still consume only the allow_once actually offered by the agent; native denials and isolation limits are unchanged.
         if "*" in self.allowed_tools or (name is not None and name in self.allowed_tools):
             selected = next((o.option_id for o in options if o.kind == "allow_once"), None)
         elif self.permission_handler is not None:
             selected = await self.permission_handler(session_id, tool_call, options)
-        # 只接受本次请求中明确提供的一次性许可；不记住永久授权。
+        # Accept only one-time permissions explicitly provided in this request; never remember permanent grants.
         option = next((o for o in options if o.option_id == selected), None)
         if option is not None and option.kind == "allow_once":
             return RequestPermissionResponse(outcome=AllowedOutcome(option_id=option.option_id))
@@ -117,20 +117,20 @@ async def _configure_model(connection, session, model: str, agent: str):
     try:
         option = _find_model_option(session.config_options, model)
     except _ModelUnsupported:
-        # 官方ACP将这个CLI复合ID拆成模型与思考级别；两项都须声明并回执确认。
+        # Official ACP splits this composite CLI ID into model and thinking level; both must be advertised and acknowledged.
         if agent != "antigravity" or model != "gemini-4-hydrogen-medium":
             raise
         base = _find_model_option(session.config_options, "gemini-4-hydrogen")
         thought = next((o for o in session.config_options or []
                         if o.category == "thought_level" and "medium" in _model_values(o)), None)
         if thought is None:
-            raise _ModelUnsupported("ACP未声明请求模型的medium思考级别") from None
+            raise _ModelUnsupported("ACP did not advertise the medium thinking level for the requested model") from None
         await connection.set_config_option(base.id, session.session_id, "gemini-4-hydrogen")
         ack = await connection.set_config_option(thought.id, session.session_id, "medium")
         actual = {o.id: o.current_value for o in (getattr(ack, "config_options", None) or [])}
         expected = {base.id: "gemini-4-hydrogen", thought.id: "medium"}
         if any(actual.get(key) != value for key, value in expected.items()):
-            raise _ModelUnsupported("ACP未确认请求的模型与medium思考级别")
+            raise _ModelUnsupported("ACP did not confirm the requested model and medium thinking level")
         return expected
     await connection.set_config_option(option.id, session.session_id, model)
     return None
@@ -160,9 +160,9 @@ async def execute_acp(
     argv: list[str], request: RunRequest, account: Account, env: dict[str, str],
     *, state_home=None, protected_paths=(), probe=False, deadline=None, permission_handler=None,
 ) -> RunResult:
-    """复用官方ACP SDK；agy在同一进程确认personal OAuth后才交付prompt。"""
+    """Reuse the official ACP SDK; agy delivers the prompt only after confirming personal OAuth in the same process."""
     if not argv:
-        return _error_result(request, account, "invalid_argv", "ACP argv 不能为空")
+        return _error_result(request, account, "invalid_argv", "ACP argv cannot be empty")
 
     loop = asyncio.get_running_loop()
     started = loop.time()
@@ -209,7 +209,7 @@ async def execute_acp(
                 umask=0o077,
             )
         if process.stdin is None or process.stdout is None:
-            return _error_result(request, account, "spawn_failed", "ACP 进程没有可用的标准输入输出")
+            return _error_result(request, account, "spawn_failed", "ACP process has no usable standard input/output")
         stderr_task = asyncio.create_task(_read_stderr(process.stderr), name="seatmux.acp.stderr")
         connection = acp.connect_to_agent(
             client,
@@ -232,14 +232,14 @@ async def execute_acp(
             if account.agent == "antigravity":
                 if "oauth-personal" not in {method.id for method in initialized.auth_methods}:
                     return _error_result(request, account, "auth_mode_unverified",
-                                         "官方ACP未提供个人OAuth认证方法。")
+                                         "Official ACP offered no personal OAuth authentication method.")
                 try:
                     phase = "authenticate"
                     await connection.authenticate("oauth-personal")
                     auth_method = "oauth-personal"
                 except Exception:
                     return _error_result(request, account, "auth_mode_unverified",
-                                         "个人OAuth未核实；请显式运行官方登录，不会自动切换认证。")
+                                         "Personal OAuth is unverified; run the official sign-in explicitly. Authentication is never switched automatically.")
             if probe:
                 return RunResult(agent=request.agent, account=account.name, status="success")
             phase = "session"
@@ -259,7 +259,7 @@ async def execute_acp(
             if response.usage is not None:
                 usage = _model_dump(response.usage)
             if client.output_exceeded:
-                return _error_result(request, account, "output_limit", "ACP文本超过缓存上限")
+                return _error_result(request, account, "output_limit", "ACP text exceeded the buffer limit")
             if client.permission_required:
                 return RunResult(
                     agent=request.agent,
@@ -278,7 +278,7 @@ async def execute_acp(
                     },
                 )
             if response.stop_reason != "end_turn":
-                return _error_result(request, account, "incomplete_turn", "ACP未正常完成任务轮次")
+                return _error_result(request, account, "incomplete_turn", "ACP did not complete the task turn normally")
             return RunResult(
                 agent=request.agent,
                 account=account.name,
@@ -295,24 +295,24 @@ async def execute_acp(
         except _ModelUnsupported as exc:
             result = _error_result(request, account, "model_unsupported", _redact(str(exc)))
         except TimeoutError:
-            result = _error_result(request, account, "timeout", f"ACP {phase} 阶段超时")
+            result = _error_result(request, account, "timeout", f"ACP {phase} phase timed out")
             result.error["phase"] = phase
             result.status = "timeout"
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # 在适配器边界将ACP异常转换为统一错误。
+        except Exception as exc:  # Convert ACP exceptions to unified errors at the adapter boundary.
             result = _error_result(request, account, "acp_error", _redact(str(exc)))
     except asyncio.CancelledError:
         raise
     except TimeoutError:
-        result = _error_result(request, account, "timeout", "ACP 启动超时")
+        result = _error_result(request, account, "timeout", "ACP startup timed out")
         result.status = "timeout"
     except Exception as exc:
         result = _error_result(request, account, "spawn_or_acp_error", _redact(str(exc)))
     finally:
         async def cleanup():
             nonlocal process_cleanup
-            # 正常轮次先发EOF，给官方持久服务自然退出的机会；不把受控SIGTERM改成0。
+            # After a normal turn send EOF first so the official persistent service can exit naturally; a controlled SIGTERM is never rewritten to 0.
             if process is not None and process.stdin is not None:
                 process.stdin.close()
             if connection is not None:
@@ -341,14 +341,14 @@ async def execute_acp(
                     from seatmux.adapters.agy_isolation import launch_error
                     if launch_error(stderr):
                         result.error = {"code": "isolation_permission_denied",
-                                        "message": "系统安全策略拒绝启动账号隔离；请检查bwrap/服务沙箱配置。"}
+                                        "message": "System security policy refused to start account isolation; check the bwrap/service sandbox configuration."}
                     result.error.setdefault("phase", phase)
-                # 认证错误不转发原始stderr；可能含授权URL或身份信息。
+                # Authentication errors never forward raw stderr; it may contain authorization URLs or identity details.
                 if (result is not None and result.error is not None and stderr
                         and account.agent != "antigravity"):
                     result.error.setdefault("stderr", stderr)
 
-        # 即使调用方重复取消，也必须等待本次自有进程回收，而非遗留后台清理任务。
+        # Even if the caller cancels repeatedly, wait for this run's owned processes to be reaped instead of leaving background cleanup.
         cleanup_task = asyncio.create_task(cleanup(), name="seatmux.acp.cleanup")
         cancelled = False
         while True:
@@ -361,7 +361,7 @@ async def execute_acp(
             raise asyncio.CancelledError
 
     if result is None:
-        result = _error_result(request, account, "acp_error", "ACP 未返回结果")
+        result = _error_result(request, account, "acp_error", "ACP returned no result")
     result.native_exit_code = process.returncode if process is not None else None
     result.protocol = "acp"
     result.auth_method = auth_method
@@ -372,6 +372,6 @@ async def execute_acp(
                      or (process_cleanup == "terminated" and result.native_exit_code == -15))
     if result.status == "success" and not cleanup_valid:
         result.status = "error"
-        result.error = {"code": "process_cleanup_failed", "message": "ACP子进程未正常退出或未证实受控回收"}
+        result.error = {"code": "process_cleanup_failed", "message": "ACP subprocess did not exit normally or controlled reaping was not proven"}
     result.duration_seconds = asyncio.get_running_loop().time() - started
     return result

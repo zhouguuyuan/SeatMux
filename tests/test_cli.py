@@ -84,14 +84,14 @@ def test_cli_registration_stdin_and_failure_release(tmp_path, fake_agent):
         "default",
         "--cwd",
         str(tmp_path),
-        input_text="stdin任务",
+        input_text="stdin task",
     )
-    assert process.returncode == 0 and result["response"] == "stdin任务"
+    assert process.returncode == 0 and result["response"] == "stdin task"
     process, result = cli(
         home, "run", "--agent", "cc", "--account", "default", "--prompt", "FAIL_NATIVE"
     )
     assert process.returncode == 1 and result["native_exit_code"] == 23
-    # 失败后马上再次调用能获取同一账号，不泄露并发占用，也未重放失败任务。
+    # A new call immediately after failure can acquire the same account, without a leaked lease or replay.
     process, result = cli(home, "run", "--agent", "cc", "--account", "default", "--prompt", "ok")
     assert process.returncode == 0
     store = Store(home)
@@ -146,7 +146,7 @@ def test_unknown_quota_not_silently_round_robin(tmp_path, fake_agent):
 
 def test_unsafe_agy_login_does_not_start_any_cli(tmp_path, fake_agent):
     home = tmp_path / "state"
-    # 即使旧元数据直接登记了外部profile，登录边界也必须拒绝而不创建该目录。
+    # Even if legacy metadata registers an external profile, sign-in must refuse it without creating that directory.
     outside = tmp_path / "outside"
     store = Store(home)
     store.add_account(Account("another", "antigravity", str(outside), fake_agent))

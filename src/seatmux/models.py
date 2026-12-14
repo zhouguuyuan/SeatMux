@@ -1,4 +1,4 @@
-"""公共数据契约；账号记录不包含认证秘密。"""
+"""Public data contract; account records contain no authentication secrets."""
 
 from __future__ import annotations
 
@@ -45,18 +45,18 @@ class Account:
     enabled: bool = True
     max_parallel: int = 1
     allowed_env: tuple[str, ...] = ()
-    # current 表示显式使用官方默认会话，而不是承诺独立账号。
+    # current explicitly means the official default session, not a promise of an independent account.
     mode: str = "managed"
     label: str = ""
 
 
 def validate_parallel_limit(account: Account) -> None:
-    """0 明确表示 agy unlimited；其他厂商保留尚未验证的 profile 限制。"""
+    """0 explicitly means agy unlimited; other vendors keep their not-yet-verified profile limits."""
     value = account.max_parallel
     if type(value) is not int or value < 0:
-        raise SeatMuxError("invalid_parallel_limit", "max_parallel必须是非负整数，0表示unlimited")
+        raise SeatMuxError("invalid_parallel_limit", "max_parallel must be a non-negative integer; 0 means unlimited")
     if account.agent != "antigravity" and value != 1:
-        raise SeatMuxError("invalid_parallel_limit", "该厂商OAuth profile仍只支持一个原生进程")
+        raise SeatMuxError("invalid_parallel_limit", "This vendor's OAuth profile still supports only one native process")
 
 
 @dataclass(frozen=True)
@@ -67,11 +67,11 @@ class QuotaWindow:
 
     def __post_init__(self):
         if isinstance(self.remaining, bool) or not math.isfinite(self.remaining):
-            raise ValueError("额度必须是有限数")
+            raise ValueError("quota must be a finite number")
         if not 0 <= self.remaining <= 1:
-            raise ValueError("remaining 必须介于 0 与 1")
+            raise ValueError("remaining must be between 0 and 1")
         if self.resets_at is not None and not math.isfinite(self.resets_at):
-            raise ValueError("额度重置时间必须是有限数")
+            raise ValueError("quota reset time must be a finite number")
 
 
 @dataclass(frozen=True)
@@ -147,10 +147,10 @@ def model_group(agent: str, model: str | None) -> str:
     if agent != "antigravity":
         return model or "default"
     if not model:
-        raise SeatMuxError("model_required", "Antigravity 自动选路需要明确模型 ID")
+        raise SeatMuxError("model_required", "Antigravity automatic routing requires an explicit model ID")
     lowered = model.lower()
     if lowered.startswith("gemini"):
         return "gemini"
     if lowered.startswith(("claude", "gpt")):
         return "3p"
-    raise SeatMuxError("unknown_quota_group", f"未确认模型 {model!r} 所属的官方配额组")
+    raise SeatMuxError("unknown_quota_group", f"Official quota group for model {model!r} is not confirmed")

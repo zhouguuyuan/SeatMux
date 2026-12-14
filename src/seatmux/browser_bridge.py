@@ -1,7 +1,7 @@
-"""官方 CLI 的受限浏览器交接。
+"""Restricted browser handoff for official CLIs.
 
-不在服务器打开浏览器；通过私有、短期 BROWSER/xdg-open 通道取得当前认证地址，
-写入和交付前都校验官方域名及敏感参数。
+No browser is opened on the server; a private, short-lived BROWSER/xdg-open channel captures the current
+authentication URL, and the official domain and sensitive parameters are checked before writing and delivery.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ def _clean_url(value: str, *, allow_local_token: bool = False) -> str | None:
         return None
     try:
         parts = urlsplit(value)
-        _ = parts.port  # 无效端口或 IPv6 必须拒绝，而不是终止认证会话。
+        _ = parts.port  # Invalid ports or IPv6 must be rejected without terminating the authentication session.
     except ValueError:
         return None
     if parts.scheme not in {"http", "https"} or parts.username or parts.password:
@@ -81,7 +81,7 @@ def _matches_provider(url: str, spec: AgentSpec) -> bool:
 
 
 def extract_authorization_url(text: str, spec: AgentSpec) -> str | None:
-    """从有界文本中仅提取登记厂商允许的认证地址。"""
+    """Extract only authentication URLs allowed for the registered vendor from bounded text."""
     for match in _URL_RE.finditer(text[: 64 * 1024]):
         candidate = _clean_url(match.group(0), allow_local_token=spec.name == "deepseek")
         if candidate and _matches_provider(candidate, spec):
@@ -90,7 +90,7 @@ def extract_authorization_url(text: str, spec: AgentSpec) -> str | None:
 
 
 class BrowserBridge:
-    """单个认证子进程专用的私有通道和浏览器启动适配。"""
+    """Private channel and browser-launch adapter dedicated to one authentication subprocess."""
 
     def __init__(self, spec: AgentSpec, *, home: str | Path):
         self.spec = spec
@@ -105,7 +105,7 @@ class BrowserBridge:
         self._closed = False
 
     def _write_helper(self) -> None:
-        # 子进程写入前和主进程交付前都使用同一 URL 规则，不保存被拒绝的秘密。
+        # The same URL rule applies before the child writes and before the parent delivers; rejected secrets are never stored.
         python_bin = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else sys.executable
         payload = (
             f"#!{python_bin} -I\n"
@@ -202,7 +202,7 @@ def validate_browser_login(spec: AgentSpec) -> None:
     if spec.login_mode not in {"browser", "web_config"}:
         raise SeatMuxError(
             "browser_login_unavailable",
-            f"{spec.name}只支持官方终端交互登录；请使用官方终端按钮。",
+            f"{spec.name} supports only official interactive terminal sign-in; use the official terminal button.",
         )
     if spec.login_args is None:
-        raise SeatMuxError("login_not_automated", f"请按官方说明登录：{spec.install_url}")
+        raise SeatMuxError("login_not_automated", f"Sign in following the official instructions: {spec.install_url}")

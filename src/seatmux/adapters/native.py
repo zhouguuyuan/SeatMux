@@ -1,4 +1,4 @@
-"""原生CLI适配；仅可选额度直查读取凭据，登录/生成/token写回仍由官方执行。"""
+"""Native CLI adapter; only the optional direct quota query reads credentials, while sign-in, generation, and token write-back remain with the official CLI."""
 
 from __future__ import annotations
 
@@ -26,16 +26,16 @@ def native_command(
     stdin = request.prompt
     if request.model:
         if not spec.model_flag:
-            raise SeatMuxError("model_selection_unsupported", f"{spec.name}没有已确认的模型参数")
+            raise SeatMuxError("model_selection_unsupported", f"{spec.name} has no confirmed model parameter")
         argv.extend([spec.model_flag, request.model])
     if spec.name == "codex":
         argv.append("-")
     elif spec.name == "antigravity":
-        # 1.5.20的print会消费下一参数；等号形式避免误吃--output-format。
+        # In 1.5.20, print consumes the next argument; the equals form avoids swallowing --output-format.
         argv[argv.index("--print")] = "--print=" + request.prompt
         stdin = None
     elif spec.name == "gemini":
-        # Gemini官方将stdin作为上下文；用显式-p传递任务。
+        # Official Gemini treats stdin as context; pass the task explicitly with -p.
         argv[argv.index("")] = request.prompt
         stdin = None
     elif spec.name in {"cursor", "amp"}:
@@ -52,13 +52,13 @@ def _failure(result: RunResult, code: str, message: str, status: str = "error") 
 
 
 def _error_detail(value) -> str:
-    """只提取官方错误字段，不将完整事件或工具输入当作诊断。"""
+    """Extract only official error fields; full events or tool input are never used as diagnostics."""
     if isinstance(value, str):
         return redact(value).strip()[-800:]
     if isinstance(value, dict):
         return _error_detail(value.get("message"))
     if isinstance(value, list):
-        return "；".join(filter(None, (_error_detail(item) for item in value[-3:])))
+        return "; ".join(filter(None, (_error_detail(item) for item in value[-3:])))
     return ""
 
 
@@ -87,10 +87,10 @@ def parse_native_output(agent: str, output: str, account: str, model: str | None
             events = [json.loads(line) for line in output.splitlines() if line.strip()]
         except (ValueError, TypeError):
             return _failure(
-                result, "invalid_output", "官方CLI未返回可识别的JSON；不会把普通文本冒充成功"
+                result, "invalid_output", "Official CLI returned no recognizable JSON; plain text is never passed off as success"
             )
     if not events or any(not isinstance(event, dict) for event in events):
-        return _failure(result, "invalid_output", "官方CLI返回了无效事件结构")
+        return _failure(result, "invalid_output", "Official CLI returned an invalid event structure")
 
     if agent == "codex":
         completed = False
@@ -101,21 +101,21 @@ def parse_native_output(agent: str, output: str, account: str, model: str | None
             elif kind == "item.completed":
                 item = event.get("item", {})
                 if not isinstance(item, dict):
-                    return _failure(result, "invalid_output", "Codex item结构不可识别")
+                    return _failure(result, "invalid_output", "Unrecognized Codex item structure")
                 if item.get("type") == "agent_message":
                     text = item.get("text", "")
                     if not isinstance(text, str):
-                        return _failure(result, "invalid_output", "Codex消息不是文本")
+                        return _failure(result, "invalid_output", "Codex message is not text")
                     result.response += text
             elif kind == "turn.completed":
                 completed = True
                 result.usage = event.get("usage")
             elif kind in ("turn.failed", "error"):
                 detail = _error_detail(event.get("error")) or _error_detail(event.get("message"))
-                return _reported_failure(result, "Codex报告任务失败：" + (detail or "官方未提供错误说明"))
+                return _reported_failure(result, "Codex reported task failure: " + (detail or "no official error description"))
         if not completed:
             return _failure(
-                result, "incomplete_output", "没有收到Codex turn.completed，不判定任务完成"
+                result, "incomplete_output", "No Codex turn.completed received; the task is not considered complete"
             )
         result.status = "success"
         return result
@@ -131,31 +131,31 @@ def parse_native_output(agent: str, output: str, account: str, model: str | None
         result.response = response
     if envelope.get("permission_denials"):
         return _failure(
-            result, "permission_required", "官方CLI报告有工具权限未获批准", "permission_required"
+            result, "permission_required", "Official CLI reported a tool permission that was not approved", "permission_required"
         )
     subtype = envelope.get("subtype", "success")
     if envelope.get("is_error") or envelope.get("error") or (agent == "claude" and subtype != "success"):
         detail = (_error_detail(envelope.get("error"))
                   or _error_detail(envelope.get("errors")) or _error_detail(response))
-        reason = "官方CLI报告任务错误" if subtype == "success" else f"官方CLI未成功完成（{_error_detail(subtype)}）"
-        return _reported_failure(result, reason + "：" + (detail or "官方未提供错误说明；没有自动重放"))
+        reason = "Official CLI reported a task error" if subtype == "success" else f"Official CLI did not complete successfully ({_error_detail(subtype)})"
+        return _reported_failure(result, reason + ": " + (detail or "no official error description; nothing was replayed automatically"))
     status = envelope.get("status")
     if status in ("WAITING", "RUNNING"):
         return _failure(
-            result, "incomplete_output", "官方任务仍在等待或运行", "permission_required"
+            result, "incomplete_output", "Official task is still waiting or running", "permission_required"
         )
     if status in ("CANCELED", "INTERRUPTED"):
-        return _failure(result, "cancelled", "官方任务已取消", "cancelled")
+        return _failure(result, "cancelled", "Official task was cancelled", "cancelled")
     if status is not None and status != "SUCCESS":
         detail = _error_detail(envelope.get("errors")) or _error_detail(response)
-        return _reported_failure(result, "官方任务未成功完成：" + (detail or "官方未提供错误说明"))
+        return _reported_failure(result, "Official task did not complete successfully: " + (detail or "no official error description"))
     known_final = (
         bool(finals)
         or status == "SUCCESS"
         or (agent in {"gemini", "cursor"} and isinstance(response, str))
     )
     if not known_final:
-        return _failure(result, "incomplete_output", "缺少可确认的最终结果事件")
+        return _failure(result, "incomplete_output", "Missing a confirmable final result event")
     result.status = "success"
     return result
 
@@ -169,7 +169,7 @@ async def execute_native(
     isolated = spec.name == "antigravity" and account.mode == "managed"
     if (request.workspace_include or request.workspace_exclude) and not isolated:
         raise SeatMuxError(
-            "workspace_options_unsupported", "工作区include/exclude只支持Linux/bwrap managed agy"
+            "workspace_options_unsupported", "Workspace include/exclude is supported only for Linux/bwrap managed agy"
         )
     validate_account(spec, account, state_home=state_home, protected_paths=protected_paths)
     argv, stdin = native_command(spec, account, request)
@@ -199,10 +199,10 @@ async def execute_native(
     parsed.native_exit_code = process.returncode
     parsed.duration_seconds = time.monotonic() - started
     if process.status != "completed":
-        reason = {"timeout": "官方CLI执行超过任务时限，已回收自有进程",
-                  "output_limit": "官方CLI输出超过安全上限，已停止执行并回收自有进程"}
+        reason = {"timeout": "Official CLI exceeded the task time limit; owned processes were reaped",
+                  "output_limit": "Official CLI output exceeded the safety limit; execution stopped and owned processes were reaped"}
         return _failure(parsed, process.status, reason.get(process.status,
-                        f"官方CLI执行未完成：{process.status}"), process.status)
+                        f"Official CLI run did not complete: {process.status}"), process.status)
     if process.returncode != 0:
         details = []
         if parsed.error and parsed.error["code"] not in {"invalid_output", "incomplete_output"}:
@@ -213,31 +213,31 @@ async def execute_native(
             details.append(_error_detail(process.stdout))
         if process.returncode is not None and process.returncode < 0:
             try:
-                stopped = f"官方CLI被信号 {signal.Signals(-process.returncode).name} 终止"
+                stopped = f"Official CLI was terminated by signal {signal.Signals(-process.returncode).name}"
             except ValueError:
-                stopped = f"官方CLI被信号 {-process.returncode} 终止"
+                stopped = f"Official CLI was terminated by signal {-process.returncode}"
         else:
-            stopped = f"官方CLI执行失败（退出码 {process.returncode}）"
-        return _reported_failure(parsed, stopped + "：" +
-                                 ("；".join(details) or "未提供错误输出；请检查官方CLI日志和版本"))
+            stopped = f"Official CLI failed (exit code {process.returncode})"
+        return _reported_failure(parsed, stopped + ": " +
+                                 ("; ".join(details) or "no error output provided; check the official CLI logs and version"))
     if re.search(
         r"permission[^\n]*(?:denied|required)|approval[^\n]*required", process.stderr, re.I
     ):
         return _failure(
-            parsed, "permission_required", "官方CLI有未批准的工具权限", "permission_required"
+            parsed, "permission_required", "Official CLI has an unapproved tool permission", "permission_required"
         )
     return parsed
 
 
 def parse_quota(payload: str, account: str, group: str, ttl: float = 120) -> QuotaSnapshot:
-    """仅接受可验证的官方usage命令封装，不接受模型生成的余额文本。"""
+    """Accept only a verifiable official usage-command envelope, never model-generated balance text."""
     from seatmux.adapters.agy_quota import parse_groups
 
     try:
         data = json.loads(payload)
         command = data["command"]
         if data.get("status") != "SUCCESS" or command.get("name") != "usage":
-            raise ValueError("不是官方usage结果")
+            raise ValueError("not an official usage result")
         return parse_groups(command["data"]["groups"], account, group, ttl)
     except (ValueError, KeyError, TypeError, AttributeError):
         return QuotaSnapshot(account, group, ttl=ttl, error="quota_unavailable")
@@ -284,7 +284,7 @@ async def query_quota(
             protected_paths=protected_paths,
             private_runtime=True,
         )
-        # 查询不承担二进制升级；私有tmpfs不会保留updater的15分钟防抖标记。
+        # Queries do not perform binary upgrades; the private tmpfs does not keep the updater's 15-minute debounce marker.
         env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
     process = await run_process(
         argv,

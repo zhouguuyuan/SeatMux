@@ -10,7 +10,7 @@ Manage official CLI accounts, inspect supported quota readings, and run headless
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
 
-[Quick start](#quick-start) · [Supported clients](#supported-clients) · [Agent integration](docs/AGENT.md) · [Contributing](CONTRIBUTING.md) · [简体中文](README.zh-CN.md)
+[Quick start](#quick-start) · [Supported clients](#supported-clients) · [Agent integration](docs/AGENT.md) · [Contributing](CONTRIBUTING.md) · [Usage guide](docs/usage.md)
 
 </div>
 
@@ -69,7 +69,7 @@ SeatMux is a **0.1 preview for Linux**. Compatibility is scoped to these adapter
 | Claude Code (`cc` / `claude`) | Native print JSON | `CLAUDE_CONFIG_DIR` | Remaining allowance is currently unavailable |
 | Codex | Native exec JSONL | `CODEX_HOME` | Remaining allowance is currently unavailable |
 
-The [support reference](docs/usage.zh-CN.md#支持范围) records version-specific validation. Installation, login, quota retrieval, and a successful real task are separate checks.
+The [support reference](docs/usage.md#supported-clients) records version-specific validation. Installation, login, quota retrieval, and a successful real task are separate checks.
 
 ## Use it from an agent or script
 
@@ -97,7 +97,7 @@ For service consumers, `seatmux gateway` exposes task and model-message interfac
 
 Use must comply with vendor terms, including [Antigravity's restrictions on third-party wrappers and automated account rotation](https://antigravity.google/docs/faq/). Profile isolation does not change those terms. SeatMux is independently maintained and has no official vendor affiliation.
 
-Detailed login policies, quota semantics, concurrency, and the original verification notes are in the [Chinese operations reference](docs/usage.zh-CN.md). Development setup and targeted tests are in [Contributing](CONTRIBUTING.md).
+Detailed login policies, quota semantics, concurrency, and the original verification notes are in the [operations guide](docs/usage.md). Development setup and targeted tests are in [Contributing](CONTRIBUTING.md).
 
 ## Contribute
 

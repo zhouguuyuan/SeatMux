@@ -1,4 +1,4 @@
-"""官方用户OAuth核验；只保留白名单摘要，不读取认证文件。"""
+"""Official user OAuth verification; keeps only an allowlisted summary and never reads authentication files."""
 
 from __future__ import annotations
 
@@ -15,18 +15,18 @@ _TTL = 300.0
 _POLICY = "oauth-only-v1"
 _METHODS = {"claude.ai", "chatgpt", "oauth-personal"}
 _MESSAGES = {
-    "auth_required": "尚未登录；请在此独立profile完成官方OAuth授权。",
-    "auth_mode_forbidden": "不是允许的官方用户OAuth；API/第三方认证已阻止。",
-    "auth_mode_unverified": "无法确认个人OAuth；请显式完成官方授权后重验。",
-    "oauth_profile_required": "旧current会话仅保留记录；请创建独立OAuth账号。",
-    "oauth_env_forbidden": "OAuth-only不接受认证环境放行；请创建独立OAuth登记。",
-    "oauth_config_conflict": "profile存在不兼容的认证/路由配置；不会回退API。",
-    "auth_probe_failed": "官方OAuth检查失败；请检查CLI版本或官方登录状态。",
-    "auth_status_unknown": "无法识别官方状态输出，未将退出码0当作认证成功。",
-    "timeout": "官方检查超时；已回收本次自有进程。",
-    "output_limit": "官方检查输出超过上限；已停止本次检查。",
-    "profile_missing": "尚未建立独立profile；请先完成此账号的官方登录。",
-    "agent_not_installed": "未找到官方CLI；请先按官方说明安装。",
+    "auth_required": "Not signed in; complete official OAuth authorization in this independent profile.",
+    "auth_mode_forbidden": "Not an allowed official user OAuth; API/third-party authentication is blocked.",
+    "auth_mode_unverified": "Cannot confirm personal OAuth; complete official authorization explicitly and verify again.",
+    "oauth_profile_required": "Legacy current sessions are kept for record only; create an independent OAuth account.",
+    "oauth_env_forbidden": "OAuth-only does not accept authentication environment overrides; create an independent OAuth registration.",
+    "oauth_config_conflict": "The profile has incompatible authentication/routing configuration; it will not fall back to an API.",
+    "auth_probe_failed": "Official OAuth check failed; check the CLI version or official sign-in state.",
+    "auth_status_unknown": "Unrecognized official status output; exit code 0 was not treated as authenticated.",
+    "timeout": "Official check timed out; this check's owned processes were reaped.",
+    "output_limit": "Official check output exceeded the limit; this check was stopped.",
+    "profile_missing": "No independent profile yet; complete this account's official sign-in first.",
+    "agent_not_installed": "Official CLI not found; install it following the official instructions.",
 }
 
 
@@ -34,7 +34,7 @@ def snapshot(status="unverified", *, checked_at=None, auth_method=None, code=Non
     return {
         "status": status, "checked_at": checked_at, "ttl": _TTL, "source": "official-cli",
         "auth_policy": _POLICY, "auth_method": auth_method, "native_exit_code": code,
-        "error": {"code": error, "message": _MESSAGES.get(error, "官方OAuth检查未通过。")}
+        "error": {"code": error, "message": _MESSAGES.get(error, "Official OAuth check did not pass.")}
         if error else None,
     }
 
@@ -94,7 +94,7 @@ def parse_auth_status(agent, process, checked_at, *, profile=None):
                 return snapshot("unauthenticated", checked_at=checked_at, code=code,
                                 error="auth_required")
     elif agent == "codex":
-        # 仅接受完整官方分类；多种登录行/未知前缀不通过，不转发掩码密钥。
+        # Accept only a complete official classification; multiple sign-in lines or unknown prefixes fail, and masked keys are never forwarded.
         output = (process.stdout + "\n" + process.stderr).strip()
         if code == 0 and output == "Logged in using ChatGPT":
             return snapshot("authenticated", checked_at=checked_at, code=code, auth_method="chatgpt")
@@ -107,7 +107,7 @@ def parse_auth_status(agent, process, checked_at, *, profile=None):
 
 
 async def probe_account(spec, account, *, state_home, protected_paths=(), cwd=None, timeout=20.0):
-    """调用方持有租约；不在这里重复reserve，也不以快照替代官方检查。"""
+    """The caller holds the lease; do not reserve again here or substitute a snapshot for the official check."""
     started = time.time()
     validate_account(spec, account, state_home=state_home, protected_paths=protected_paths)
     env = build_environment(spec, account)
@@ -172,7 +172,7 @@ async def _verify_account(store, name, *, timeout=20.0, epoch=None):
 
 
 class VerificationPool:
-    """与额度共享检查预算，同账号同代际合并核验。"""
+    """Shares the check budget with quota; verifications for the same account and generation are coalesced."""
 
     def __init__(self, home, budget):
         from seatmux.checks import SharedChecks
@@ -202,7 +202,7 @@ class VerificationPool:
 
 
 async def detect_installations(name=None):
-    """只检查版本，既不生成任务也不宣称已登录。"""
+    """Check only the version; neither generates a task nor claims sign-in."""
     specs = [get_agent(name)] if name else list(AGENTS.values())
     rows = []
     for spec in specs:

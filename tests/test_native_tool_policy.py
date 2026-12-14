@@ -1,4 +1,4 @@
-"""整任务原生工具授权：不枚举厂商工具，但不扩散到其他任务/模型中继。"""
+"""Task-wide native tool authorization avoids provider-tool enumeration without expanding to other tasks or model relays."""
 
 import pytest
 from acp.schema import PermissionOption, ToolCall
@@ -20,7 +20,7 @@ OPTIONS = [PermissionOption(option_id="permanent", name="Always", kind="allow_al
                                   "future_native_tool", None])
 async def test_task_policy_uses_native_once_option_without_name_allowlist(name):
     async def unexpected_prompt(*args):
-        pytest.fail("已授权原生工具的任务不应再次向调用方索取逐工具审批")
+        pytest.fail("Tasks with authorized native tools must not request per-tool approval again")
 
     client = _Client(unexpected_prompt, allowed_tools=("*",))
     call = ToolCall(tool_call_id="test", name=name, title="Synthetic native action")

@@ -1,4 +1,4 @@
-"""调用方图片结果转为 MCP 内容；不抓取 URL、不执行额外工具。"""
+"""Convert caller image results to MCP content without fetching URLs or executing extra tools."""
 import asyncio
 import copy
 
@@ -21,9 +21,9 @@ async def pending_call():
 async def test_base64_image_result_converts_to_mcp_and_preserves_text_order_and_error():
     relay, task, event = await pending_call()
     blocks = [
-        {"type": "text", "text": "截图前"},
+        {"type": "text", "text": "Before screenshot"},
         {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PNG}},
-        {"type": "text", "text": "截图后"},
+        {"type": "text", "text": "After screenshot"},
     ]
     original = copy.deepcopy(blocks)
     try:
@@ -85,10 +85,10 @@ async def test_image_result_is_normalized_on_the_actual_mcp_http_response():
 async def test_invalid_image_source_fails_without_completing_or_dispatching_another_call(source):
     relay, task, event = await pending_call()
     try:
-        with pytest.raises(ValueError, match="图片"):
+        with pytest.raises(ValueError, match="Image"):
             relay.resolve({"id": event["id"], "content": [{"type": "image", "source": source}]})
         assert not task.done()
-        relay.resolve({"id": event["id"], "content": "调用方未能提供有效图片", "is_error": True})
+        relay.resolve({"id": event["id"], "content": "Caller could not provide a valid image", "is_error": True})
         assert (await task)["isError"] is True
     finally:
         await relay.close()

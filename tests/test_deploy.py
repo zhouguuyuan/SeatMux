@@ -88,7 +88,7 @@ def test_uninstall_requires_yes_and_keeps_data(config_home, monkeypatch, capsys)
     assert calls == [("stop", service.DEFAULT_UNIT), ("disable", service.DEFAULT_UNIT), ("daemon-reload",)]
     assert not path.exists() and not service.config_path().exists()
     assert (home / "profiles").is_dir()
-    assert "保留" in capsys.readouterr().out
+    assert "Preserve" in capsys.readouterr().out
 
 
 def test_uninstall_refuses_foreign_unit(config_home):

@@ -45,7 +45,7 @@ def test_bad_inputs_rejected_before_dispatch_without_echo(tmp_path, monkeypatch,
     from seatmux import gateway
 
     async def forbidden(*args, **kwargs):
-        pytest.fail("拒绝输入不能启动任务")
+        pytest.fail("Rejected input must not start a task")
 
     monkeypatch.setattr(gateway, "run_request", forbidden)
     monkeypatch.setattr(gateway, "execute_model", forbidden)
@@ -82,7 +82,7 @@ async def test_gateway_queue_wait_is_inside_deadline_and_never_dispatches(tmp_pa
         await asyncio.Event().wait()
 
     async def forbidden(*args, **kwargs):
-        pytest.fail("队列过期不能运行")
+        pytest.fail("Expired queued work must not run")
 
     monkeypatch.setattr(gateway, "run_request", forbidden)
     jobs.start("run", blocker)
@@ -121,7 +121,7 @@ async def test_disconnected_consumer_cancels_only_owned_job(tmp_path):
 
     key = jobs.start("run", own)["id"]
     other_key = jobs.start("run", other)["id"]
-    with pytest.raises(Exception, match="断开"):
+    with pytest.raises(Exception, match="disconnected"):
         await wait_request(Request(), jobs, key, asyncio.get_running_loop().time() + 1)
     assert cleaned.is_set()
     assert (await jobs.wait(other_key))["status"] == "success"

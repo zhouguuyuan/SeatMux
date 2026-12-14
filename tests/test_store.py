@@ -23,7 +23,7 @@ def test_account_roundtrip_and_private_metadata(tmp_path):
 def test_cannot_register_same_default_session_as_four_accounts(tmp_path):
     store = Store(tmp_path)
     store.add_account(Account("one", "antigravity", mode="current"))
-    with pytest.raises(SeatMuxError, match="同一默认会话"):
+    with pytest.raises(SeatMuxError, match="same default session"):
         store.add_account(Account("two", "antigravity", mode="current"))
     with pytest.raises(SeatMuxError):
         store.add_account(Account("../escape", "codex", str(tmp_path)))
@@ -90,7 +90,7 @@ def test_disabled_and_dead_owner_are_not_permanent_locks(tmp_path):
 
 def test_failed_second_connection_preserves_existing_write_lock(tmp_path, monkeypatch):
     store = Store(tmp_path / "state")
-    # 使用回滚日志显式持有主文件锁，避免WAL版本差异掩盖裸close释放POSIX锁。
+    # Hold the main-file lock with rollback journaling so WAL-version differences cannot hide bare close releasing a POSIX lock.
     store.db.execute("PRAGMA journal_mode=DELETE")
     store.db.execute("BEGIN IMMEDIATE")
 

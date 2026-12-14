@@ -1,4 +1,4 @@
-"""可选跨包验收：显式提供 Orchestra 源码或在同一解释器安装 Orchestra 后运行。"""
+"""Optional cross-package acceptance requires explicit Orchestra source or installation in the same interpreter."""
 import asyncio
 import time
 from types import SimpleNamespace
@@ -17,12 +17,12 @@ async def test_actual_orchestra_session_consumes_actual_sdk_acp_mcp(
     model_gateway, tmp_path, monkeypatch, prompt,
 ):
     _, home, _, _ = model_gateway
-    # 合成 ACP 理解 Orchestra 原生历史封装；仍走真实 ACP/MCP 与独立子进程。
+    # Synthetic ACP understands Orchestra history wrapping while retaining real ACP/MCP and separate subprocesses.
     executable = tmp_path / "fake-acp"
     source = executable.read_text()
     executable.write_text(source.replace(
-        "raw.startswith('继续以下结构化')",
-        "raw.startswith(('继续以下结构化', '你是通过 SeatMux'))",
+        "raw.startswith('Continue the following structured')",
+        "raw.startswith(('Continue the following structured', 'You are connected through SeatMux'))",
     ))
     monkeypatch.setattr(plugins, "_loaded", None)
     session = native.NativeSession(

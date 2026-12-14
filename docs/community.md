@@ -8,7 +8,7 @@ These are proposals, not created or assigned issues. Check existing issues and f
 
 | Outcome | Relevant files | Acceptance |
 | --- | --- | --- |
-| Clarify the first account-connection walkthrough | `README.md`, `README.zh-CN.md`, `docs/deployment.md` | Explain same-machine OAuth, separate verification/quota states, and cancellation without using real credentials in examples |
+| Clarify the first account-connection walkthrough | `README.md`, `docs/usage.md`, `docs/deployment.md` | Explain same-machine OAuth, separate verification/quota states, and cancellation without using real credentials in examples |
 | Add a quota-display regression fixture | `tests/test_static_quota.py`, `src/seatmux/static/app.js` | Distinguish a stale observation, a failed refresh, and genuine zero remaining; use synthetic data |
 | Improve JSON integration documentation | `docs/AGENT.md`, `tests/test_operations.py` | Show a sanitized success and an explicit failure with actual fields; separate model completion from task acceptance |
 
@@ -25,8 +25,6 @@ Never upload profiles, account databases, authorization URLs containing private 
 ### Short introduction drafts
 
 **English:** SeatMux is a local account and task workspace for official agent CLIs on Linux. Connect independent profiles through official login, inspect supported quota observations, and run headless tasks through a shared Web and JSON interface. Vendor policies and native permissions continue to apply.
-
-**中文：** SeatMux 为 Linux 上的官方 Agent CLI 提供统一的本机账号与任务工作台。通过官方流程连接独立账号，查看受支持的额度信息，并使用 Web 或 JSON 接口执行任务；厂商条款与原生权限始终适用。
 
 These are future publishing drafts, not announcements already sent. Identify your relationship to the project and follow community rules. Avoid growth claims based on automated account rotation, coordinated votes, or unverified quota savings.
 

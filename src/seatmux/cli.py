@@ -1,4 +1,4 @@
-"""命令行入口：默认JSON输出，登录阶段才允许交互。"""
+"""Command-line entry point: JSON output by default; interaction is allowed only during sign-in."""
 
 from __future__ import annotations
 
@@ -52,9 +52,9 @@ def _parallel_limit(value):
     try:
         number = int(value)
     except ValueError:
-        raise argparse.ArgumentTypeError("并发必须为非负整数或unlimited") from None
+        raise argparse.ArgumentTypeError("concurrency must be a non-negative integer or unlimited") from None
     if number < 0:
-        raise argparse.ArgumentTypeError("并发必须为非负整数或unlimited")
+        raise argparse.ArgumentTypeError("concurrency must be a non-negative integer or unlimited")
     return number
 
 
@@ -64,72 +64,72 @@ def parser():
 
     root = Parser(
         prog="seatmux",
-        description="调度 agent 的官方 harness 入口：发现能力、选择账号、执行任务并返回 JSON",
-        epilog="Agent 接入：seatmux schema → seatmux accounts list → seatmux run；"
-        "--home 放在子命令前。人工管理台：seatmux start；无参数仍默认 start。",
+        description="Dispatch official agent harnesses: discover capabilities, select accounts, run tasks, and return JSON",
+        epilog="Agent integration: seatmux schema → seatmux accounts list → seatmux run; "
+        "--home goes before the subcommand. Human console: seatmux start; no arguments still defaults to start.",
     )
     root.add_argument("--version", action="version", version=f"SeatMux {__version__}")
     root.add_argument(
         "--home",
         type=Path,
         default=os.environ.get("SEATMUX_HOME"),
-        help="SeatMux状态根；agy managed的官方认证保存在其私有profiles子目录",
+        help="SeatMux state root; agy managed official authentication lives in its private profiles subdirectory",
     )
     sub = root.add_subparsers(dest="command", required=True)
     configure_parser(sub)
     deploy.configure_parser(sub)
-    settings = sub.add_parser("settings", help="读取或设置服务共用的并发和周期检查配置")
+    settings = sub.add_parser("settings", help="Read or set shared service concurrency and periodic check settings")
     for key in ("task_parallelism", "task_queue_limit", "check_parallelism", "check_queue_limit"):
         settings.add_argument("--" + key.replace("_", "-"), type=int)
     settings.add_argument("--health-interval", type=float)
     settings.add_argument("--quota-transport", choices=("auto", "cli"),
-                          help="auto优先只读额度直查；cli仅委托官方命令，不读取凭据")
+                          help="auto prefers the read-only direct quota query; cli only delegates to the official command and never reads credentials")
     settings.add_argument("--json", action="store_true")
-    schema = sub.add_parser("schema", help="只读获取 agent 调用契约；不创建状态或探测官方 CLI")
-    schema.add_argument("--json", action="store_true", help="兼容开关；默认已输出 JSON")
-    agents = sub.add_parser("agents", help="列出支持的 harness 静态能力").add_subparsers(
+    schema = sub.add_parser("schema", help="Read-only agent invocation contract; creates no state and probes no official CLI")
+    schema.add_argument("--json", action="store_true", help="Compatibility switch; JSON is already the default output")
+    agents = sub.add_parser("agents", help="List static capabilities of supported harnesses").add_subparsers(
         dest="action", required=True,
     )
-    agents.add_parser("list", help="静态能力目录，不代表已安装或登录").add_argument(
+    agents.add_parser("list", help="Static capability catalog; does not mean installed or signed in").add_argument(
         "--json", action="store_true",
     )
-    doctor = sub.add_parser("doctor", help="检查本机官方 CLI 安装与版本，不运行生成任务")
+    doctor = sub.add_parser("doctor", help="Check local official CLI installation and version without running a generation task")
     doctor.add_argument("--agent")
     doctor.add_argument("--json", action="store_true")
     doctor.add_argument("--deploy", action="store_true",
-                        help="检查服务/端口/代理/linger/版本，失败项附修复命令")
+                        help="Check service/port/proxy/linger/version, with a fix command for each failure")
     doctor.add_argument("--unit", default=argparse.SUPPRESS)
-    gateway = sub.add_parser("gateway", help="启动同一个本机网关；一次任务/模型调用，无需打开浏览器")
-    gateway.add_argument("--port", type=int, default=8765, help="loopback 端口；0自动选择空闲端口")
-    ui = sub.add_parser("ui", help="打开仅本机访问的动态账号管理界面")
+    gateway = sub.add_parser("gateway", help="Start the same local gateway; one task/model call with no browser needed")
+    gateway.add_argument("--port", type=int, default=8765, help="loopback port; 0 picks a free port automatically")
+    ui = sub.add_parser("ui", help="Open the local-only dynamic account management console")
     ui.add_argument("--port", type=int, default=8765)
     ui.add_argument("--no-open", action="store_true")
-    accounts = sub.add_parser("accounts", help="查询账号 ID 或管理独立 OAuth profile").add_subparsers(
+    accounts = sub.add_parser("accounts", help="Query account IDs or manage independent OAuth profiles").add_subparsers(
         dest="action", required=True,
     )
-    add = accounts.add_parser("add", help="登记独立账号；不自动登录")
+    add = accounts.add_parser("add", help="Register an independent account; does not sign in automatically")
     add.add_argument("--agent", required=True)
-    add.add_argument("--name", help="稳定ID；省略时自动生成，不预设账号数量")
-    add.add_argument("--label", default="", help="可选中文友好名称，不改变认证profile")
+    add.add_argument("--name", help="Stable ID; generated automatically when omitted, with no preset account count")
+    add.add_argument("--label", default="", help="Optional display name; does not change the authentication profile")
     add.add_argument("--profile", type=Path)
-    add.add_argument("--binary", help="已安装官方CLI的明确路径；不下载软件")
-    add.add_argument("--current", action="store_true", help="已停用：OAuth-only必须新建独立managed账号")
+    add.add_argument("--binary", help="Explicit path to an installed official CLI; nothing is downloaded")
+    add.add_argument("--current", action="store_true", help="Disabled: OAuth-only requires a new independent managed account")
     add.add_argument("--max-parallel", type=_parallel_limit, default=None,
-                     help="agy默认unlimited；0或unlimited不设账号上限，正整数为显式限额")
+                     help="agy defaults to unlimited; 0 or unlimited sets no account limit, a positive integer is an explicit limit")
     add.add_argument(
-        "--allow-env", action="append", default=[], help="已停用：OAuth-only禁止认证环境放行"
+        "--allow-env", action="append", default=[], help="Disabled: OAuth-only forbids authentication environment overrides"
     )
     add.add_argument("--json", action="store_true")
-    verify = accounts.add_parser("verify", help="通过官方CLI检查明确账号的登录态，不生成内容")
+    verify = accounts.add_parser("verify", help="Check an explicit account's sign-in state through the official CLI without generating content")
     verify.add_argument("name")
     verify.add_argument("--json", action="store_true")
-    listing = accounts.add_parser("list", help="查询稳定账号 ID、启用状态及缓存摘要，不执行官方 CLI")
-    listing.add_argument("--agent", help="仅查看该 harness 的账号，接受 schema 中的别名")
+    listing = accounts.add_parser("list", help="Query stable account IDs, enabled state, and cached summaries without running the official CLI")
+    listing.add_argument("--agent", help="Show only this harness's accounts; accepts aliases from schema")
     listing.add_argument("--json", action="store_true")
     for action in ("login", "enable", "disable"):
         child = accounts.add_parser(action)
         child.add_argument("name")
-    parallel = accounts.add_parser("set-parallel", help="设置账号任务并发；agy支持unlimited")
+    parallel = accounts.add_parser("set-parallel", help="Set account task concurrency; agy supports unlimited")
     parallel.add_argument("name")
     parallel.add_argument("limit", type=_parallel_limit)
     rename = accounts.add_parser("label")
@@ -137,44 +137,44 @@ def parser():
     rename.add_argument("label")
     remove = accounts.add_parser("remove")
     remove.add_argument("name")
-    remove.add_argument("--confirm", action="store_true", help="只移除登记，保留官方凭证")
-    quota = sub.add_parser("quota", help="诊断配额；agy run 已自动刷新过期数据").add_subparsers(
+    remove.add_argument("--confirm", action="store_true", help="Remove only the registration and keep official credentials")
+    quota = sub.add_parser("quota", help="Diagnose quota; agy run already refreshes stale data automatically").add_subparsers(
         dest="action", required=True,
     )
     for action in ("refresh", "show"):
-        child = quota.add_parser(action, help="查询官方配额" if action == "refresh" else "读取缓存，不联网")
+        child = quota.add_parser(action, help="Query official quota" if action == "refresh" else "Read the cache without network access")
         child.add_argument("--agent", required=True)
         child.add_argument("--account")
         child.add_argument("--model")
-        child.add_argument("--group", help="明确配额组，例如gemini或3p")
+        child.add_argument("--group", help="Explicit quota group, for example gemini or 3p")
         child.add_argument("--json", action="store_true")
-    sub.add_parser("model-session", help="网关原生模型会话：stdin/stdout NDJSON，工具由调用方执行")
+    sub.add_parser("model-session", help="Gateway native model session: stdin/stdout NDJSON; the caller executes tools")
     run = sub.add_parser(
-        "run", help="执行一次任务；stdin 输入、stdout 单个 JSON，无需启动 Web",
-        description="一次任务，一个 JSON；默认不自动重试或切换账号重放。",
-        epilog="输入为 --prompt / --prompt-file / stdin 三选一；未传显式输入时读取非终端 stdin。"
-        "示例：printf '%s' '分析项目' | seatmux run --agent cc --account ACCOUNT_ID --cwd PROJECT_DIR；"
-        "更多契约：seatmux schema。",
+        "run", help="Run one task; stdin input, one JSON on stdout, no Web service needed",
+        description="One task, one JSON; by default no automatic retry or replay on another account.",
+        epilog="Input is one of --prompt / --prompt-file / stdin; without explicit input, non-terminal stdin is read. "
+        "Example: printf '%s' 'Analyze the project' | seatmux run --agent cc --account ACCOUNT_ID --cwd PROJECT_DIR. "
+        "Full contract: seatmux schema.",
     )
-    run.add_argument("--agent", required=True, help="harness 名称或别名：agy、cc、codex（见 schema）")
-    run.add_argument("--model", help="官方模型 ID；agy auto 必须明确，不猜测可用模型")
-    run.add_argument("--account", default="auto", help="默认 auto；agy 按官方配额选号，CC/Codex 请指定账号 ID")
+    run.add_argument("--agent", required=True, help="harness name or alias: agy, cc, codex (see schema)")
+    run.add_argument("--model", help="Official model ID; required for agy auto, available models are never guessed")
+    run.add_argument("--account", default="auto", help="Default auto; agy selects by official quota, CC/Codex need an account ID")
     prompts = run.add_mutually_exclusive_group()
-    prompts.add_argument("--prompt", help="任务文本；长任务建议 stdin 或文件")
-    prompts.add_argument("--prompt-file", type=Path, help="读取 UTF-8 任务文件；不与其他输入同时使用")
-    run.add_argument("--cwd", type=Path, default=Path.cwd(), help="项目工作目录，默认调用方当前目录")
+    prompts.add_argument("--prompt", help="Task text; prefer stdin or a file for long tasks")
+    prompts.add_argument("--prompt-file", type=Path, help="Read a UTF-8 task file; cannot be combined with other input")
+    run.add_argument("--cwd", type=Path, default=Path.cwd(), help="Project working directory; defaults to the caller's current directory")
     run.add_argument(
         "--workspace-include", action="append", default=[], metavar="RELPATH",
-        help="managed agy：向.claude只读合成根显式绑定子项目；可重复，不暴露认证/会话入口",
+        help="managed agy: explicitly bind a subproject into the read-only .claude synthetic root; repeatable, never exposes authentication/session entry points",
     )
     run.add_argument(
         "--workspace-exclude", action="append", default=[], metavar="RELPATH",
-        help="managed agy：以不可写的空挂载隐藏工作区内路径；可重复，不修改宿主内容",
+        help="managed agy: hide a path inside the workspace with a read-only empty mount; repeatable, host content is unchanged",
     )
-    run.add_argument("--timeout", type=float, default=300, help="总时限（秒），包含选号/认证/执行，默认 300")
+    run.add_argument("--timeout", type=float, default=300, help="Overall limit in seconds, covering selection/authentication/execution; default 300")
     run.add_argument("--allow-tool", action="append", default=[], metavar="NAME",
-                     help="仅 agy ACP：授权本任务工具，可重复；'*' 允许全部原生工具，保留原生拒绝与隔离")
-    run.add_argument("--json", action="store_true", help="兼容开关；省略时同样输出单行 JSON")
+                     help="agy ACP only: authorize tools for this task, repeatable; '*' allows all native tools while keeping native denials and isolation")
+    run.add_argument("--json", action="store_true", help="Compatibility switch; single-line JSON is output without it too")
     return root
 
 
@@ -192,7 +192,7 @@ def _with_error_hint(value):
 def _group(args, spec):
     if args.group:
         if spec.name == "antigravity" and args.group not in {"gemini", "3p"}:
-            raise SeatMuxError("unknown_quota_group", "Antigravity配额组必须为gemini或3p")
+            raise SeatMuxError("unknown_quota_group", "Antigravity quota group must be gemini or 3p")
         return args.group
     return model_group(spec.name, args.model)
 
@@ -212,9 +212,9 @@ async def _doctor(name: str | None):
 async def _run(store, args):
     spec = get_agent(args.agent)
     if not math.isfinite(args.timeout) or args.timeout <= 0:
-        raise SeatMuxError("invalid_timeout", "timeout必须是有限正数", 2)
+        raise SeatMuxError("invalid_timeout", "timeout must be a finite positive number", 2)
     if not args.cwd.is_dir():
-        raise SeatMuxError("invalid_cwd", "工作目录不存在", 2)
+        raise SeatMuxError("invalid_cwd", "Working directory does not exist", 2)
     if args.prompt is not None:
         prompt = args.prompt
     elif args.prompt_file:
@@ -222,16 +222,16 @@ async def _run(store, args):
             prompt = args.prompt_file.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
             raise SeatMuxError(
-                "prompt_file_error", "无法读取 UTF-8 任务文件；请检查路径、权限和编码。", 2,
+                "prompt_file_error", "Cannot read the UTF-8 task file; check the path, permissions, and encoding.", 2,
             ) from exc
     elif not sys.stdin.isatty():
         prompt = sys.stdin.read()
     else:
-        raise SeatMuxError("prompt_required", "需要--prompt、--prompt-file或stdin", 2)
+        raise SeatMuxError("prompt_required", "--prompt, --prompt-file, or stdin is required", 2)
     if not prompt.strip():
-        raise SeatMuxError("prompt_required", "任务不能为空", 2)
+        raise SeatMuxError("prompt_required", "Task cannot be empty", 2)
     if args.allow_tool and spec.backend != "acp":
-        raise SeatMuxError("unsupported_parameter", "--allow-tool 仅适用于 agy ACP；不会放宽其他 CLI 权限", 2)
+        raise SeatMuxError("unsupported_parameter", "--allow-tool applies only to agy ACP; other CLI permissions are never relaxed", 2)
     request = RunRequest(
         spec.name, prompt, args.model, args.account, str(args.cwd.absolute()), args.timeout,
         allowed_tools=tuple(args.allow_tool),
@@ -244,7 +244,7 @@ async def _run(store, args):
 
 
 def _finish_login_group(process):
-    # 仅回收以 start_new_session 创建的自有登录／配置进程组。
+    # Reap only owned sign-in/configuration process groups created with start_new_session.
     try:
         os.killpg(process.pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -263,8 +263,8 @@ def _finish_login_group(process):
 def _login(store, account):
     spec = get_agent(account.agent)
     isolated = spec.name == "antigravity" and account.mode == "managed"
-    # dsh web 是前台配置服务而非 TUI，独立进程组便于退出时回收服务子孙；
-    # 其他官方 TUI 保留调用者的控制终端，避免交互输入被 SIGTTIN 挂起。
+    # dsh web is a foreground configuration service, not a TUI; a separate process group lets service descendants be reaped on exit.
+    # Other official TUIs keep the caller's controlling terminal so interactive input is not suspended by SIGTTIN.
     grouped = isolated or spec.name == "deepseek"
     protected = _protected_paths(store)
     from seatmux.adapters.agy_isolation import validate_profile
@@ -272,7 +272,7 @@ def _login(store, account):
     validate_profile(account, store.home, create=True, protected_paths=protected)
     validate_account(spec, account, state_home=store.home, protected_paths=protected)
     if spec.login_args is None:
-        raise SeatMuxError("login_not_automated", f"请按 {spec.install_url} 使用官方登录入口")
+        raise SeatMuxError("login_not_automated", f"Use the official sign-in entry point described at {spec.install_url}")
     argv = official_command(spec, account, spec.login_args)
     env, cwd = build_environment(spec, account), None
     if isolated:
@@ -288,17 +288,17 @@ def _login(store, account):
     try:
         _, lease = store.reserve(spec.name, "auth", account.name)
         invalidate_verification(store, account.name)
-        print("现在转入官方CLI登录／配置；SeatMux不处理密码或token。", file=sys.stderr)
+        print("Handing over to the official CLI sign-in/configuration; SeatMux never handles passwords or tokens.", file=sys.stderr)
         if spec.login_hint:
             print(spec.login_hint, file=sys.stderr)
         if spec.login_url:
-            print(f"官方认证说明：{spec.login_url}", file=sys.stderr)
+            print(f"Official authentication instructions: {spec.login_url}", file=sys.stderr)
         if isolated:
             print(
-                "宿主浏览器/keyring不转发；按官方打印的URL/终端步骤操作，失败不会回退宿主。",
+                "The host browser/keyring is not forwarded; follow the URL/terminal steps printed by the official CLI. Failures never fall back to the host.",
                 file=sys.stderr,
             )
-        # 继承stdio，只在用户显式执行accounts login时运行官方认证。
+        # Inherit stdio; official authentication runs only when the user explicitly runs accounts login.
         process = subprocess.Popen(
             argv,
             env=env,
@@ -310,7 +310,7 @@ def _login(store, account):
             code = process.wait()
             if code:
                 print(
-                    f"官方CLI退出码 {code}；请检查上述输出、安装版本和官方认证说明。",
+                    f"Official CLI exit code {code}; check the output above, the installed version, and the official authentication instructions.",
                     file=sys.stderr,
                 )
             if code == 0:
@@ -321,8 +321,8 @@ def _login(store, account):
                 lease = None
                 verification = asyncio.run(verify_account(store, account.name))
                 print(
-                    f"官方登录态检查：{verification['status']}；"
-                    "这不表示已通过真实生成或身份归属验收。", file=sys.stderr,
+                    f"Official sign-in check: {verification['status']}; "
+                    "this does not mean real generation or identity ownership was accepted.", file=sys.stderr,
                 )
                 return 0 if oauth_accepted(verification) else 1
             return 130 if code == -signal.SIGINT else code
@@ -388,7 +388,7 @@ def main(argv=None):
                 from seatmux.web import serve
             except ImportError as exc:
                 raise SeatMuxError(
-                    "web_not_installed", "前端依赖未安装；执行 uv sync --extra web", 69
+                    "web_not_installed", "Frontend dependencies are not installed; run uv sync --extra web", 69
                 ) from exc
             return serve(args.home or default_home(), port=args.port,
                          open_browser=args.command == "ui" and not args.no_open)
@@ -408,7 +408,7 @@ def main(argv=None):
             if args.action == "add":
                 spec = get_agent(args.agent)
                 if args.current and args.profile:
-                    raise SeatMuxError("invalid_arguments", "--current与--profile互斥", 2)
+                    raise SeatMuxError("invalid_arguments", "--current and --profile are mutually exclusive", 2)
                 account = register_account(
                     store,
                     spec.name,
@@ -439,7 +439,7 @@ def main(argv=None):
             elif args.action == "remove":
                 if not args.confirm:
                     raise SeatMuxError(
-                        "confirmation_required", "请用--confirm确认只移除登记；官方凭证会保留", 2
+                        "confirmation_required", "Use --confirm to remove only the registration; official credentials are kept", 2
                     )
                 store.remove_account(args.name)
                 emit({"removed": args.name, "credentials_preserved": True})
@@ -453,7 +453,7 @@ def main(argv=None):
             if args.account:
                 account = store.account(args.account)
                 if account.agent != spec.name:
-                    raise SeatMuxError("account_agent_mismatch", "账号不属于所选Agent")
+                    raise SeatMuxError("account_agent_mismatch", "Account does not belong to the selected agent")
             if args.action == "refresh":
                 snapshots = asyncio.run(
                     _refresh(store, spec, group, {args.account} if args.account else None)
@@ -481,7 +481,7 @@ def main(argv=None):
             {
                 "schema_version": 1,
                 "status": "cancelled",
-                "error": {"code": "cancelled", "message": "用户取消；已回收自有任务"},
+                "error": {"code": "cancelled", "message": "Cancelled by user; owned tasks were reaped"},
             }
         )
         return 130

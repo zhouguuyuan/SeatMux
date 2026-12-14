@@ -45,7 +45,7 @@ for line in sys.stdin:
         with open(os.environ['FAKE_LOG'],'a') as out:
             out.write(str(os.getpid())+'\n')
         raw = p['prompt'][0]['text']
-        history = json.loads(raw.split('\n',1)[1])['messages'] if raw.startswith('继续以下结构化') else None
+        history = json.loads(raw.split('\n',1)[1])['messages'] if raw.startswith('Continue the following structured') else None
         last = history[-1] if history else {'role':'user','content':raw}
         content = last['content']
         if content == 'WAIT': time.sleep(60)
@@ -73,7 +73,7 @@ for line in sys.stdin:
             definitions = mcp('tools/list', {})['tools']
             eager = {t['name'] for t in definitions if t.get('_meta',{}).get('antigravity/alwaysLoad')}
             assert eager == {'tool_catalog','tool_dispatch'}, eager
-            # 模拟 agy 先读取工具 schema，再走 eager 中继；不请求原生文件权限。
+            # Simulate agy reading the tool schema before eager relay, without requesting native file permissions.
             for name in ('tool_catalog', 'tool_dispatch'):
                 send({'jsonrpc':'2.0','id':'permission','method':'session/request_permission','params':{
                     'sessionId':'s','toolCall':{'toolCallId':name,'title':name,'name':'mcp_seatmux_'+name},
@@ -122,9 +122,9 @@ def model_gateway(tmp_path, monkeypatch):
     store.save_quota(QuotaSnapshot("one", "gemini", (QuotaWindow("weekly", .8),), ttl=3600))
     store.close()
     from seatmux.settings import update_settings
-    # 合成 CLI 没有真实凭据，额度测试必须明确走 CLI，而不是生产只读 HTTP 路径。
+    # Synthetic CLIs have no real credentials; quota tests must explicitly use CLI rather than production read-only HTTP.
     update_settings(home, {"quota_transport": "cli"})
-    # 仅本地fake可执行体不需要生产bwrap；仍使用真实ACP、MCP、OAuth握手和租约。
+    # Only the local fake omits production bwrap; actual ACP, MCP, OAuth handshakes, and leases remain exercised.
     monkeypatch.setattr(messages, "validate_account", lambda *a, **kw: None)
     monkeypatch.setattr(selector, "validate_account", lambda *a, **kw: None)
     monkeypatch.setattr(registry, "validate_account", lambda *a, **kw: None)
@@ -370,7 +370,7 @@ def test_history_tool_arguments_reject_nonfinite_json(arguments):
          "function": {"name": "Read", "arguments": arguments}}]},
         {"role": "tool", "tool_call_id": "call-1", "content": "done"},
     ]
-    with pytest.raises(SeatMuxError, match="合法 JSON"):
+    with pytest.raises(SeatMuxError, match="valid JSON"):
         model_api.parse_chat(request(messages=history))
 
 

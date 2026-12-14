@@ -73,7 +73,7 @@ async def test_terminal_agent_is_not_started_by_browser_sessions(tmp_path):
     from seatmux.browser_bridge import validate_browser_login
     from seatmux.models import AgentSpec
 
-    with pytest.raises(SeatMuxError, match="终端"):
+    with pytest.raises(SeatMuxError, match="terminal"):
         validate_browser_login(AgentSpec("terminal-only", ("term",), "native", login_mode="terminal"))
     home = tmp_path / "state"
     account = Account("agy-current", "antigravity", mode="current")

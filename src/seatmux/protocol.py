@@ -1,4 +1,4 @@
-"""独立于宿主的会话版本与能力发现；旧 NDJSON 的省略版本默认保持 v1。"""
+"""Host-independent session versioning and capability discovery; legacy NDJSON without a version defaults to v1."""
 from __future__ import annotations
 
 from typing import Any, Protocol
@@ -7,7 +7,7 @@ from seatmux.models import SeatMuxError
 
 
 class ModelSessionProtocol(Protocol):
-    """宿主只依赖对象事件契约，不依赖 SeatMux 内部实现或进程句柄。"""
+    """Hosts depend only on the object event contract, not on SeatMux internals or process handles."""
 
     completion_success: bool
 
@@ -27,7 +27,7 @@ def validate_version(message):
     version = message.get("protocol_version", API_VERSION)
     if type(version) is not int or version != API_VERSION:
         raise SeatMuxError(
-            "unsupported_protocol_version", "不支持的 SeatMux 协议版本；请使用 protocol_version=1。", 2,
+            "unsupported_protocol_version", "Unsupported SeatMux protocol version; use protocol_version=1.", 2,
         )
 
 

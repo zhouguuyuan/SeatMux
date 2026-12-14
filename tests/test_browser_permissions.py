@@ -1,4 +1,4 @@
-"""真实浏览器验证单次权限决定，不连接厂商或执行业务工具。"""
+"""Real-browser checks of one-time permissions, without providers or business-tool execution."""
 
 import asyncio
 import os
@@ -10,7 +10,7 @@ import pytest
 
 from seatmux.runtime import terminate_process
 
-pytestmark = pytest.mark.skipif(not os.environ.get("SEATMUX_BROWSER"), reason="需指定已有 Chromium")
+pytestmark = pytest.mark.skipif(not os.environ.get("SEATMUX_BROWSER"), reason="Provide existing Chromium")
 
 
 async def test_browser_approves_and_rejects_concurrent_tasks(tmp_path):
@@ -59,15 +59,15 @@ web.serve(sys.argv[1], port=0, open_browser=False)
                 for prompt in ("Synthetic public search A", "Synthetic public search B"):
                     await page.locator("#run-prompt").fill(prompt)
                     await page.locator('#run-form [type="submit"]').click()
-                await expect(page.get_by_text("等待你的单次授权", exact=True)).to_have_count(2)
-                await expect(page.locator("#run-result-title")).to_have_text("等待工具授权")
+                await expect(page.get_by_text("Awaiting your one-time permission", exact=True)).to_have_count(2)
+                await expect(page.locator("#run-result-title")).to_have_text("Awaiting tool permission")
                 screenshot = os.environ.get("SEATMUX_PERMISSION_SCREENSHOT")
                 if screenshot:
                     await page.screenshot(path=str(Path(screenshot)), full_page=True)
-                await page.get_by_role("button", name="仅允许这一次", exact=True).first.click()
+                await page.get_by_role("button", name="Allow once", exact=True).first.click()
                 await expect(page.locator(".job-card.success")).to_have_count(1)
-                await expect(page.get_by_text("等待你的单次授权", exact=True)).to_have_count(1)
-                await page.get_by_role("button", name="拒绝", exact=True).click()
+                await expect(page.get_by_text("Awaiting your one-time permission", exact=True)).to_have_count(1)
+                await page.get_by_role("button", name="Deny", exact=True).click()
                 await expect(page.locator(".job-card.error")).to_have_count(1)
                 await expect(page.locator(".job-permission")).to_have_count(0)
                 assert not errors

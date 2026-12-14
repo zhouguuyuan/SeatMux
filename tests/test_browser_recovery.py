@@ -1,4 +1,4 @@
-"""真实浏览器恢复回归：本机静态页面＋合成 API，不访问厂商或真实账号。"""
+"""Browser recovery regression uses local static assets and a synthetic API, never providers or real accounts."""
 
 import asyncio
 import functools
@@ -13,7 +13,7 @@ import pytest
 import pytest_asyncio
 
 pytestmark = pytest.mark.skipif(
-    not os.environ.get("SEATMUX_BROWSER"), reason="需指定已有 Chromium，不自动下载"
+    not os.environ.get("SEATMUX_BROWSER"), reason="Provide existing Chromium; no automatic download"
 )
 
 
@@ -58,7 +58,7 @@ class Api:
                                 "profile_isolation": "managed", "quota_supported": False}]}
         elif path == "/api/accounts":
             data = {"accounts": [{"name": "fixture", "agent": "codex", "enabled": True,
-                                  "mode": "managed", "label": "合成账号"}]}
+                                  "mode": "managed", "label": "Synthetic account"}]}
         elif path == "/api/context":
             data = {"cwd": "/synthetic/workspace", "default_models": {"codex": "default-test"}}
         elif path == "/api/jobs":
@@ -66,7 +66,7 @@ class Api:
         elif path.startswith("/api/jobs/"):
             job = self.details.get(path.removeprefix("/api/jobs/"))
             if job is None:
-                await route.fulfill(status=404, json={"error": {"code": "not_found", "message": "任务不存在"}})
+                await route.fulfill(status=404, json={"error": {"code": "not_found", "message": "Task not found"}})
                 return
             data = {"job": job}
         else:
@@ -112,7 +112,7 @@ async def refresh(page):
         await page.locator("#refresh-all").click()
 
 
-async def send(page, prompt="合成输入"):
+async def send(page, prompt="Synthetic input"):
     from playwright.async_api import expect
 
     await expect(page.locator("#run-agent")).to_have_value("codex")
@@ -141,23 +141,23 @@ async def test_initial_failure_recovers_without_reload_or_overwriting_edits(ui):
     for path in ("/api/agents", "/api/accounts", "/api/context"):
         api.handlers[path] = initial_failure
     await page.goto(url)
-    await expect(page.locator("#connection-label")).to_contain_text("连接")
+    await expect(page.locator("#connection-label")).to_contain_text("connect")
     await page.locator("#run-advanced").evaluate("node => node.open = true")
     await page.locator("#run-cwd").fill("/my/new-workspace")
     await page.locator("#run-model").fill("my-new-model")
-    await page.locator("#run-prompt").fill("恢复不能覆盖输入")
+    await page.locator("#run-prompt").fill("Recovery must preserve input")
     recovering = True
-    # 只触发已有的后台观察路径，不点击全量刷新或重新加载。
+    # Trigger only the existing background observation path, without full refresh or reload.
     await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     await expect(page.locator("#run-agent")).to_have_value("codex")
     await expect(page.locator("#run-account option[value=fixture]")).to_have_count(1)
-    await expect(page.locator("#connection-label")).to_have_text("本机已连接")
+    await expect(page.locator("#connection-label")).to_have_text("Connected locally")
     await expect(page.locator("#run-cwd")).to_have_value("/my/new-workspace")
     await expect(page.locator("#run-model")).to_have_value("my-new-model")
-    await expect(page.locator("#run-prompt")).to_have_value("恢复不能覆盖输入")
+    await expect(page.locator("#run-prompt")).to_have_value("Recovery must preserve input")
     before = api.calls["/api/context"]
     await refresh(page)
-    await expect(page.locator("#connection-label")).to_have_text("本机已连接")
+    await expect(page.locator("#connection-label")).to_have_text("Connected locally")
     assert api.calls["/api/context"] == before
 
 
@@ -169,7 +169,7 @@ async def test_fast_terminal_job_retries_detail_then_stops_reading(ui, inline):
     api.handlers["/api/runs"] = api.accept
     await page.goto(url)
     api.jobs = [api.job()]
-    api.details["fast"] = api.job(response="瞬时完成的回复")
+    api.details["fast"] = api.job(response="Instantly completed reply")
     if inline:
         api.jobs = [api.details["fast"]]
 
@@ -180,7 +180,7 @@ async def test_fast_terminal_job_retries_detail_then_stops_reading(ui, inline):
     if not inline:
         api.handlers["/api/jobs/fast"] = fail_once
     await send(page)
-    await expect(page.locator("#run-result-body")).to_have_text("瞬时完成的回复", timeout=10000)
+    await expect(page.locator("#run-result-body")).to_have_text("Instantly completed reply", timeout=10000)
     await expect(page.locator("#run-copy")).to_be_visible()
     before = api.calls["/api/jobs/fast"]
     await refresh(page)
@@ -198,24 +198,24 @@ async def test_selected_job_tracks_queue_running_and_disappearance(ui):
     api.jobs = [api.job(status="queued")]
     api.details["fast"] = api.jobs[0]
     await send(page)
-    await expect(page.locator("#run-result-status")).to_have_text("排队中")
+    await expect(page.locator("#run-result-status")).to_have_text("Queued")
     api.jobs = [api.job(status="running")]
     api.details["fast"] = api.jobs[0]
     await refresh(page)
-    await expect(page.locator("#run-result-status")).to_have_text("运行中")
+    await expect(page.locator("#run-result-status")).to_have_text("Running")
     api.jobs = []
     api.details.clear()
     await refresh(page)
     await expect(page.locator("#run-stop")).not_to_be_visible()
-    await expect(page.locator("#run-result-body")).to_contain_text("不再可用")
-    await expect(page.locator("#run-prompt")).to_have_value("合成输入")
+    await expect(page.locator("#run-result-body")).to_contain_text("unavailable")
+    await expect(page.locator("#run-prompt")).to_have_value("Synthetic input")
 
 
 async def test_late_detail_cannot_overwrite_new_submission(ui):
     from playwright.async_api import expect
 
     page, api, url = ui
-    old = api.job("old", response="旧回复不能覆盖")
+    old = api.job("old", response="Old reply must not overwrite")
     api.jobs = [api.job("old")]
     api.details["old"] = old
     started, release = asyncio.Event(), asyncio.Event()
@@ -232,16 +232,16 @@ async def test_late_detail_cannot_overwrite_new_submission(ui):
     await asyncio.wait_for(started.wait(), 3)
     api.jobs = [api.job("new", status="queued"), api.job("old")]
     api.details["new"] = api.jobs[0]
-    await send(page, "新的输入")
-    await expect(page.locator("#run-result-status")).to_have_text("排队中")
+    await send(page, "New input")
+    await expect(page.locator("#run-result-status")).to_have_text("Queued")
     async with page.expect_response(lambda r: urlsplit(r.url).path == "/api/jobs/old") as late:
         release.set()
     await (await late.value).finished()
-    # 同页刷新经过旧读取完成后，面板仍须属于新请求。
+    # After the old read finishes during a same-page refresh, the panel must still belong to the new request.
     await refresh(page)
-    await expect(page.locator("#run-result-body")).not_to_contain_text("旧回复不能覆盖")
-    await expect(page.locator("#run-result-status")).to_have_text("排队中")
-    await expect(page.locator("#run-prompt")).to_have_value("新的输入")
+    await expect(page.locator("#run-result-body")).not_to_contain_text("Old reply must not overwrite")
+    await expect(page.locator("#run-result-status")).to_have_text("Queued")
+    await expect(page.locator("#run-prompt")).to_have_value("New input")
 
 
 @pytest.mark.parametrize("failure", ["network", "invalid_json", "server_error", "missing_job"])
@@ -257,29 +257,29 @@ async def test_uncertain_submission_is_not_replayed(ui, failure):
         elif failure == "invalid_json":
             await route.fulfill(content_type="application/json", body="not json")
         elif failure == "server_error":
-            await route.fulfill(status=503, json={"error": {"code": "unavailable", "message": "暂时不可用"}})
+            await route.fulfill(status=503, json={"error": {"code": "unavailable", "message": "Temporarily unavailable"}})
         else:
             await route.fulfill(json={})
 
     api.handlers["/api/runs"] = uncertain
     await page.goto(url)
     await expect(page.locator("#run-agent")).to_have_value("codex")
-    await page.locator("#run-prompt").fill("不能自动重复的输入")
+    await page.locator("#run-prompt").fill("Input that must not be replayed automatically")
     await page.locator('#run-form button[type="submit"]').click()
-    await expect(page.locator("#run-result-title")).to_have_text("发送状态未确认")
-    await expect(page.locator("#run-result-meta")).to_contain_text("重复执行")
-    await expect(page.locator("#run-prompt")).to_have_value("不能自动重复的输入")
+    await expect(page.locator("#run-result-title")).to_have_text("Submission unconfirmed")
+    await expect(page.locator("#run-result-meta")).to_contain_text("resending may execute the task twice")
+    await expect(page.locator("#run-prompt")).to_have_value("Input that must not be replayed automatically")
     await expect(page.locator("#run-stop")).not_to_be_visible()
     await refresh(page)
     assert len(api.submissions) == 1
-    # 明确的输入拒绝仍能重新编辑，且不会恢复旧输入。
+    # Explicit input rejection still allows editing without restoring stale input.
     async def rejected(route):
-        await route.fulfill(status=400, json={"error": {"code": "bad_input", "message": "合成输入拒绝"}})
+        await route.fulfill(status=400, json={"error": {"code": "bad_input", "message": "Synthetic input rejected"}})
 
     api.handlers["/api/runs"] = rejected
-    await send(page, "确定拒绝的输入")
-    await expect(page.locator("#run-result-title")).to_have_text("发送失败")
-    await page.locator("#run-prompt").fill("临时编辑")
+    await send(page, "Explicitly rejected input")
+    await expect(page.locator("#run-result-title")).to_have_text("Submission failed")
+    await page.locator("#run-prompt").fill("Temporary edit")
     await page.locator("#run-retry").click()
-    await expect(page.locator("#run-prompt")).to_have_value("确定拒绝的输入")
+    await expect(page.locator("#run-prompt")).to_have_value("Explicitly rejected input")
     assert await page.evaluate("Object.keys(localStorage).every(k => !k.includes('draft'))")

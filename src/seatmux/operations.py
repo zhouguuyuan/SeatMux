@@ -1,4 +1,4 @@
-"""CLI与本机前端共用的账号、配额和执行操作；不处理认证秘密。"""
+"""Account, quota, and execution operations shared by the CLI and local frontend; no authentication secrets are handled."""
 
 from __future__ import annotations
 
@@ -51,17 +51,17 @@ def register_account(
 ):
     spec = get_agent(agent)
     if mode != "managed":
-        raise SeatMuxError("oauth_profile_required", "只支持独立managed OAuth账号，不再新增current绑定。")
+        raise SeatMuxError("oauth_profile_required", "Only independent managed OAuth accounts are supported; new current bindings are no longer added.")
     if allowed_env:
-        raise SeatMuxError("oauth_env_forbidden", "OAuth-only不接受认证环境放行。")
+        raise SeatMuxError("oauth_env_forbidden", "OAuth-only does not accept authentication environment overrides.")
     if max_parallel is None:
         max_parallel = 0 if spec.name == "antigravity" else 1
     if require_supported and mode == "managed" and not managed_supported(spec):
         raise SeatMuxError(
-            "auth_isolation_unavailable", "该Agent独立认证隔离未验证；不能把多个别名当多个账号"
+            "auth_isolation_unavailable", "Independent authentication isolation for this agent is unverified; multiple aliases cannot count as multiple accounts"
         )
     if mode == "current" and profile:
-        raise SeatMuxError("invalid_arguments", "current与profile互斥", 2)
+        raise SeatMuxError("invalid_arguments", "current and profile are mutually exclusive", 2)
     name = name or f"{'agy' if spec.name == 'antigravity' else spec.name}-{uuid.uuid4().hex[:12]}"
     target = (
         None
@@ -109,7 +109,7 @@ def account_rows(store):
 
 
 class QuotaPool(SharedChecks):
-    """共享检查预算；额度不消耗生成槽，主动登录仍互斥。"""
+    """Shared check budget; quota checks use no generation slot, while active sign-in remains exclusive."""
 
     def __init__(self, home, concurrency=None, *, budget=None):
         self.home = Path(home)
@@ -117,7 +117,7 @@ class QuotaPool(SharedChecks):
             from seatmux.settings import read_settings
             concurrency = read_settings(home)["check_parallelism"]
         if type(concurrency) is not int or concurrency < 1:
-            raise ValueError("额度并发数必须为正整数")
+            raise ValueError("quota concurrency must be a positive integer")
         super().__init__(budget or CheckBudget(concurrency))
 
     async def query(self, spec, account, group, protected):
@@ -139,7 +139,7 @@ class QuotaPool(SharedChecks):
             try:
                 try:
                     if store.auth_epoch(account.name) != epoch:
-                        raise SeatMuxError("account_changed", "账号状态已变化，请重新查询")
+                        raise SeatMuxError("account_changed", "Account state changed; query again")
                     if spec.quota_supported:
                         _, lease = store.reserve(spec.name, group, account.name, purpose="observe")
                     snapshot = await query_quota(
@@ -173,11 +173,11 @@ class QuotaPool(SharedChecks):
 
 async def refresh_quotas(store, spec, group, names=None, *, pool=None, on_progress=None):
     if spec.name == "antigravity" and group not in {"gemini", "3p"}:
-        raise SeatMuxError("unknown_quota_group", "Antigravity配额组必须为gemini或3p")
+        raise SeatMuxError("unknown_quota_group", "Antigravity quota group must be gemini or 3p")
     if names:
         for name in names:
             if store.account(name).agent != spec.name:
-                raise SeatMuxError("account_agent_mismatch", "账号不属于所选Agent")
+                raise SeatMuxError("account_agent_mismatch", "Account does not belong to the selected agent")
     accounts = [a for a in store.accounts(spec.name)
                 if (not names or a.name in names) and (a.enabled or names)]
     snapshots = [None] * len(accounts)
@@ -224,21 +224,21 @@ async def refresh_quotas(store, spec, group, names=None, *, pool=None, on_progre
 
 
 async def reserve_request(store, request: RunRequest, *, quota_pool=None, require_quota=True, exclude=()):
-    """任务与交互模型会话共用官方刷新和原子租约，不另建选号器。"""
+    """Tasks and interactive model sessions share official refresh and atomic leases; no separate selector exists."""
     spec = get_agent(request.agent)
     if (request.workspace_include or request.workspace_exclude) and (
         spec.name != "antigravity" or spec.backend not in {"native", "acp"}
     ):
         raise SeatMuxError(
-            "workspace_options_unsupported", "工作区include/exclude只支持Linux/bwrap managed agy"
+            "workspace_options_unsupported", "Workspace include/exclude is supported only for Linux/bwrap managed agy"
         )
     if not math.isfinite(request.timeout) or request.timeout <= 0:
-        raise SeatMuxError("invalid_timeout", "timeout必须是有限正数", 2)
+        raise SeatMuxError("invalid_timeout", "timeout must be a finite positive number", 2)
     cwd = Path(request.cwd).expanduser().absolute()
     if not cwd.is_dir():
-        raise SeatMuxError("invalid_cwd", "工作目录不存在", 2)
+        raise SeatMuxError("invalid_cwd", "Working directory does not exist", 2)
     if not request.prompt.strip():
-        raise SeatMuxError("prompt_required", "任务不能为空", 2)
+        raise SeatMuxError("prompt_required", "Task cannot be empty", 2)
     request = replace(request, agent=spec.name, cwd=str(cwd))
     if request.account == "auto":
         group = model_group(spec.name, request.model)
@@ -260,7 +260,7 @@ async def reserve_request(store, request: RunRequest, *, quota_pool=None, requir
 
 
 async def _reserve_gateway(store, request, quota_pool, deadline):
-    """仅准备阶段考察账号；业务执行绝不放进此循环。"""
+    """Only the preparation phase examines accounts; business execution never enters this loop."""
     from seatmux.verification import oauth_accepted, probe_account
 
     spec = get_agent(request.agent)
@@ -280,7 +280,7 @@ async def _reserve_gateway(store, request, quota_pool, deadline):
                 continue
             if rejected and exc.code == "no_eligible_account":
                 reasons = ", ".join(f"{name}: {reason}" for name, reason in rejected.items())
-                raise SeatMuxError("no_available_account", "官方认证核验未找到可用账号：" + reasons) from exc
+                raise SeatMuxError("no_available_account", "Official authentication verification found no usable account: " + reasons) from exc
             raise
         accepted = False
         try:
@@ -298,7 +298,7 @@ async def _reserve_gateway(store, request, quota_pool, deadline):
         except SeatMuxError as exc:
             if exc.code not in configuration_errors:
                 raise
-            # 核验命令尚未交付业务 prompt；缺失的账号专用 CLI 不能挡住其他合法候选。
+            # Verification has not delivered the business prompt; a missing account-specific CLI must not block other valid candidates.
             rejected[account.name] = exc.code
         finally:
             if not accepted:
@@ -308,7 +308,7 @@ async def _reserve_gateway(store, request, quota_pool, deadline):
 async def run_request(store, request: RunRequest, *, quota_pool=None, gateway=False,
                       permission_handler=None):
     if not math.isfinite(request.timeout) or request.timeout <= 0:
-        raise SeatMuxError("invalid_timeout", "timeout必须是有限正数", 2)
+        raise SeatMuxError("invalid_timeout", "timeout must be a finite positive number", 2)
     loop = asyncio.get_running_loop()
     started = loop.time()
     deadline = started + request.timeout
@@ -321,8 +321,8 @@ async def run_request(store, request: RunRequest, *, quota_pool=None, gateway=Fa
                     store, request, quota_pool=quota_pool,
                 )
     except TimeoutError as exc:
-        # 尚未取得执行账号；沿用错误路径，不能伪造 account=auto 的任务结果。
-        raise SeatMuxError("timeout", "任务总时限已到，尚未完成选号。") from exc
+        # No execution account yet; follow the error path and never fabricate an account=auto task result.
+        raise SeatMuxError("timeout", "Task deadline reached before account selection finished.") from exc
     result = None
     try:
         if loop.time() >= deadline:
@@ -359,9 +359,9 @@ async def run_request(store, request: RunRequest, *, quota_pool=None, gateway=Fa
             )
     except TimeoutError:
         result = RunResult(agent=spec.name, account=account.name, model=request.model,
-                           status="timeout", error={"code": "timeout", "message": "任务总时限已到。"})
+                           status="timeout", error={"code": "timeout", "message": "Task deadline reached."})
     except asyncio.CancelledError:
-        # 已获取租约的执行尝试应留下取消摘要，但不臆测官方退出码或保存正文。
+        # An execution attempt holding a lease leaves a cancellation summary, without guessing the official exit code or saving content.
         result = RunResult(agent=spec.name, account=account.name, model=request.model,
                            status="cancelled")
         raise

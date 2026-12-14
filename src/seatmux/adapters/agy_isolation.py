@@ -1,6 +1,6 @@
-"""managed Antigravity账号的bubblewrap隔离。
+"""bubblewrap isolation for managed Antigravity accounts.
 
-只向官方二进制提供所选profile；不读取认证内容、不安装或执行登录。
+Only the selected profile is exposed to the official binary; authentication content is never read, and nothing is installed or signed in.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ _PATH_ENV_NAMES = {"LANG", "TZ", "TERM", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"
 
 
 def launch_error(stderr: str) -> str | None:
-    """仅分类已知隔离启动失败，不将可能含认证地址的原始stderr公开。"""
+    """Classify only known isolation start failures; raw stderr that may contain authentication URLs is never exposed."""
     value = stderr.lower()
     if "bwrap" in value and any(text in value for text in (
         "operation not permitted", "permission denied", "no permissions to create",
@@ -31,7 +31,7 @@ def launch_error(stderr: str) -> str | None:
 
 
 def available() -> bool:
-    """仅检测Linux/bwrap是否存在；namespace实际可用性须由启动结果证明。"""
+    """Detect only whether Linux/bwrap exists; actual namespace availability must be proven by a start result."""
 
     return sys.platform.startswith("linux") and shutil.which(_BWRAP) is not None
 
@@ -43,7 +43,7 @@ def _error(code: str, message: str) -> SeatMuxError:
 def _absolute(value: str | Path, label: str) -> Path:
     path = Path(value).expanduser()
     if not path.is_absolute():
-        raise _error("invalid_path", f"{label}必须是绝对路径")
+        raise _error("invalid_path", f"{label} must be an absolute path")
     return path
 
 
@@ -52,7 +52,7 @@ def _canonical(value: str | Path, label: str, *, strict: bool) -> Path:
     try:
         return path.resolve(strict=strict)
     except OSError as exc:
-        raise _error("invalid_path", f"无法解析{label}：{exc}") from exc
+        raise _error("invalid_path", f"Cannot resolve {label}: {exc}") from exc
 
 
 def _has_symlink_component(path: Path) -> bool:
@@ -71,13 +71,13 @@ def _passwd_home() -> Path:
     try:
         return Path(pwd.getpwuid(os.getuid()).pw_dir).resolve(strict=True)
     except (KeyError, OSError) as exc:
-        raise _error("home_unavailable", "无法从passwd确定当前用户HOME") from exc
+        raise _error("home_unavailable", "Cannot determine the current user's HOME from passwd") from exc
 
 
 def _dangerous_path(path: Path, home: Path) -> bool:
     if path == Path("/") or path == home or home.is_relative_to(path):
         return True
-    # 原生CLI常见认证/keyring目录及其父子目录均不得作为工作区或状态根。
+    # Common native CLI authentication/keyring directories and their parents or children can never be a workspace or state root.
     credential_roots = (
         home / ".gemini",
         home / ".config",
@@ -90,7 +90,7 @@ def _dangerous_path(path: Path, home: Path) -> bool:
         home / ".aws",
         home / ".ssh",
     )
-    # 保护真实凭证目录，不把整个.local当凭证：默认seatmux状态就在其中。
+    # Protect real credential directories without treating all of .local as credentials: the default seatmux state lives there.
     return any(_overlap(path, root.resolve(strict=False)) for root in credential_roots)
 
 
@@ -107,31 +107,31 @@ def _protected(protected_paths: tuple[str | Path, ...]) -> list[Path]:
 
 def _validate_profile_shape(account: Account, state_home: str | Path) -> tuple[Path, Path]:
     if account.agent not in {"antigravity", "claude", "codex"} or account.mode != "managed":
-        raise _error("oauth_profile_required", "OAuth-only需要独立managed profile。")
+        raise _error("oauth_profile_required", "OAuth-only requires an independent managed profile.")
     if not account.name or Path(account.name).name != account.name or account.name in {".", ".."}:
-        raise _error("invalid_account_name", "账号名不能作为profile目录名")
+        raise _error("invalid_account_name", "Account name cannot be used as a profile directory name")
 
     if state_home is None:
-        raise _error("auth_isolation_unavailable", "缺少SeatMux状态边界，不会回退默认会话")
+        raise _error("auth_isolation_unavailable", "Missing SeatMux state boundary; the default session is never used as a fallback")
     raw_state = _absolute(state_home, "state_home")
     if _has_symlink_component(raw_state):
-        raise _error("unsafe_path", "state_home包含符号链接，拒绝可能的路径逃逸")
+        raise _error("unsafe_path", "state_home contains a symbolic link; rejected as a possible path escape")
     state = _canonical(raw_state, "state_home", strict=False)
     home = _passwd_home()
     if _dangerous_path(state, home):
-        raise _error("unsafe_path", "state_home是HOME、HOME祖先或默认凭证目录")
+        raise _error("unsafe_path", "state_home is HOME, an ancestor of HOME, or a default credential directory")
 
     profile = state / "profiles" / account.name
     if _has_symlink_component(profile):
-        raise _error("unsafe_path", "profile包含符号链接，拒绝可能的路径逃逸")
+        raise _error("unsafe_path", "profile contains a symbolic link; rejected as a possible path escape")
     if account.profile is not None:
         configured = _canonical(account.profile, "account.profile", strict=False)
         if configured != profile:
             raise _error(
-                "invalid_profile", "managed agy profile必须正好是state_home/profiles/account.name"
+                "invalid_profile", "managed agy profile must be exactly state_home/profiles/account.name"
             )
     if _dangerous_path(profile, home):
-        raise _error("unsafe_path", "profile是HOME或默认凭证目录")
+        raise _error("unsafe_path", "profile is HOME or a default credential directory")
     return state, profile
 
 
@@ -142,60 +142,60 @@ def validate_profile(
     create: bool = False,
     protected_paths: tuple[str | Path, ...] = (),
 ) -> Path:
-    """校验账号唯一的规范profile路径，仅在明确指定时创建目录。"""
+    """Validate the account's unique canonical profile path; create the directory only when explicitly requested."""
 
     state, profile = _validate_profile_shape(account, state_home)
     protected = _protected(protected_paths)
     if protected.count(profile) > 1:
-        raise _error("profile_overlap", "同一个profile被多个账号登记")
+        raise _error("profile_overlap", "The same profile is registered by multiple accounts")
     for other in protected:
-        # 状态根可以是profile的祖先；注册列表中的本账号路径本身也允许。
+        # The state root may be an ancestor of the profile; this account's own path in the registry is also allowed.
         if other == profile:
             continue
         if other == state and profile.is_relative_to(state):
             continue
         if _overlap(profile, other):
-            raise _error("profile_overlap", "profile与其它注册profile重叠")
+            raise _error("profile_overlap", "profile overlaps another registered profile")
 
     if _has_symlink_component(state) or _has_symlink_component(profile):
-        raise _error("unsafe_path", "profile路径包含符号链接，拒绝可能的路径逃逸")
+        raise _error("unsafe_path", "profile path contains a symbolic link; rejected as a possible path escape")
     try:
         state_exists = state.exists()
         profiles_dir = state / "profiles"
         if state.exists() and not state.is_dir():
-            raise _error("invalid_state_home", "state_home不是目录")
+            raise _error("invalid_state_home", "state_home is not a directory")
         if profiles_dir.exists() and not profiles_dir.is_dir():
-            raise _error("invalid_state_home", "state_home/profiles不是目录")
+            raise _error("invalid_state_home", "state_home/profiles is not a directory")
         if profile.exists():
             if profile.is_symlink():
-                raise _error("unsafe_path", "profile不能是符号链接")
+                raise _error("unsafe_path", "profile cannot be a symbolic link")
             if not profile.is_dir():
-                raise _error("invalid_profile", "profile不是目录")
+                raise _error("invalid_profile", "profile is not a directory")
         elif not create:
-            raise _error("profile_missing", "profile目录不存在；请先创建账号隔离profile")
+            raise _error("profile_missing", "profile directory does not exist; create the account isolation profile first")
         else:
-            # 创建前先完成校验；只chmod专属叶目录，不修改已有共享父目录的权限。
+            # Validate before creating; chmod only the dedicated leaf directory and never change permissions of existing shared parents.
             state.mkdir(parents=True, mode=0o700, exist_ok=True)
             profiles_dir.mkdir(mode=0o700, exist_ok=True)
             if _has_symlink_component(state) or _has_symlink_component(profile):
-                raise _error("unsafe_path", "创建过程中发现符号链接，拒绝可能的路径逃逸")
+                raise _error("unsafe_path", "Symbolic link found during creation; rejected as a possible path escape")
             profile.mkdir(mode=0o700, exist_ok=True)
         if profile.stat().st_uid != os.getuid():
-            raise _error("unsafe_profile_permissions", "profile不属于当前用户")
+            raise _error("unsafe_profile_permissions", "profile is not owned by the current user")
         if create:
             os.chmod(profile, stat.S_IRWXU)
         if stat.S_IMODE(profile.stat().st_mode) != 0o700:
-            raise _error("unsafe_profile_permissions", "profile目录必须为0700；请修复权限后重试")
+            raise _error("unsafe_profile_permissions", "profile directory must be 0700; fix permissions and retry")
         if not state_exists and not state.exists():
-            raise _error("invalid_state_home", "无法创建state_home")
+            raise _error("invalid_state_home", "Cannot create state_home")
     except SeatMuxError:
         raise
     except OSError as exc:
-        raise _error("profile_create_failed", f"无法准备profile目录：{exc}") from exc
+        raise _error("profile_create_failed", f"Cannot prepare profile directory: {exc}") from exc
     return profile
 
 
-# 宿主Claude认证、跨会话记录和运行状态不能作为项目重新暴露。
+# Host Claude authentication, cross-session records, and runtime state can never be re-exposed as a project.
 _CLAUDE_PRIVATE_DIRS = frozenset({
     "projects", "sessions", "session", "session-env", "shell-snapshots", "todos",
     "tasks", "teams", "jobs", "state", "daemon", "debug", "backups", "cache",
@@ -212,7 +212,7 @@ def _claude_private_path(path: Path, root: Path) -> bool:
         return False
     first = relative.parts[0]
     entry = root / first
-    # 根级文件只开放明确的手写指令；settings及其备份等默认不暴露。
+    # Only explicit hand-written instruction files are exposed at the root; settings and their backups are hidden by default.
     return (
         first.startswith((".", "settings", "claudex.settings", "history", "stats-", "daemon."))
         or first in _CLAUDE_PRIVATE_DIRS
@@ -229,9 +229,9 @@ def _safe_workspace(
 ) -> Path:
     raw = _absolute(workspace, "workspace")
     if _has_symlink_component(raw):
-        raise _error("unsafe_workspace", "workspace包含符号链接，拒绝路径逃逸")
+        raise _error("unsafe_workspace", "workspace contains a symbolic link; path escape rejected")
     path = _canonical(raw, "workspace", strict=True)
-    # 工作区不能覆盖私有proc/runtime/dev或官方二进制挂载点。
+    # The workspace cannot cover private proc/runtime/dev or official binary mount points.
     reserved = ("/proc", "/run", "/dev", "/sys", "/etc", "/opt/seatmux")
     if any(_overlap(path, Path(root)) for root in reserved) or path in {
         Path("/tmp"),
@@ -240,32 +240,32 @@ def _safe_workspace(
         Path("/usr"),
         Path("/root"),
     }:
-        raise _error("unsafe_workspace", "workspace不能暴露宿主运行目录或覆盖隔离挂载点")
+        raise _error("unsafe_workspace", "workspace cannot expose host runtime directories or cover isolation mount points")
     home = _passwd_home()
     claude_root = home / ".claude"
     in_claude = path.is_relative_to(claude_root)
     if not path.is_dir() or (
         _claude_private_path(path, claude_root) if in_claude else _dangerous_path(path, home)
     ):
-        raise _error("unsafe_workspace", "workspace不是安全的项目目录；认证/会话入口不可暴露")
+        raise _error("unsafe_workspace", "workspace is not a safe project directory; authentication/session entry points cannot be exposed")
     all_protected = [state_home, profile, *_protected(protected_paths)]
     if any(_overlap(path, other) for other in all_protected):
-        raise _error("workspace_overlap", "workspace不能与state/profile或其它保护路径重叠")
+        raise _error("workspace_overlap", "workspace cannot overlap state/profile or other protected paths")
     return path
 
 
 def _workspace_path(workspace: Path, value: str) -> Path:
     relative = Path(value)
     if not value or relative.is_absolute() or not relative.parts or ".." in relative.parts:
-        raise _error("invalid_workspace_path", "include/exclude必须是工作区内非空相对路径，不能包含..")
+        raise _error("invalid_workspace_path", "include/exclude must be non-empty relative paths inside the workspace without ..")
     raw = workspace / relative
     if _has_symlink_component(raw):
-        raise _error("unsafe_workspace", "include/exclude路径包含符号链接")
+        raise _error("unsafe_workspace", "include/exclude path contains a symbolic link")
     path = _canonical(raw, "workspace include/exclude", strict=True)
     if not path.is_relative_to(workspace) or path == workspace:
-        raise _error("invalid_workspace_path", "include/exclude不能越出工作区或指向整个工作区")
+        raise _error("invalid_workspace_path", "include/exclude cannot leave the workspace or point at the whole workspace")
     if not (path.is_dir() or path.is_file()):
-        raise _error("invalid_workspace_path", "include/exclude目标必须是已存在的普通文件或目录")
+        raise _error("invalid_workspace_path", "include/exclude target must be an existing regular file or directory")
     return path
 
 
@@ -275,14 +275,14 @@ def _workspace_mounts(
     claude_root = _passwd_home() / ".claude"
     projected = workspace == claude_root
     if includes and not projected:
-        raise _error("invalid_workspace_include", "include仅用于.claude合成根；普通项目直接使用--cwd")
+        raise _error("invalid_workspace_include", "include is only for the .claude synthetic root; ordinary projects use --cwd directly")
     exposed = []
     for value in includes:
         path = _workspace_path(workspace, value)
         if _claude_private_path(path, claude_root):
-            raise _error("unsafe_workspace", "include不能暴露Claude认证、配置或其它会话状态")
+            raise _error("unsafe_workspace", "include cannot expose Claude authentication, configuration, or other session state")
         if any(_overlap(path, other) for other in exposed):
-            raise _error("invalid_workspace_include", "include路径重复或重叠")
+            raise _error("invalid_workspace_include", "include paths are duplicated or overlap")
         exposed.append(path)
     if not projected:
         exposed = [workspace]
@@ -291,9 +291,9 @@ def _workspace_mounts(
     for value in excludes:
         path = _workspace_path(workspace, value)
         if not any(path.is_relative_to(other) for other in exposed):
-            raise _error("invalid_workspace_exclude", "exclude必须位于显式暴露的项目中")
+            raise _error("invalid_workspace_exclude", "exclude must be inside an explicitly exposed project")
         if any(_overlap(path, other) for other in hidden):
-            raise _error("invalid_workspace_exclude", "exclude路径重复或重叠")
+            raise _error("invalid_workspace_exclude", "exclude paths are duplicated or overlap")
         hidden.append(path)
 
     command = ["--tmpfs", str(workspace)] if projected else []
@@ -305,7 +305,7 @@ def _workspace_mounts(
         else:
             command += ["--ro-bind", "/dev/null", str(path)]
     if projected:
-        # 非递归：只读合成根，不改变显式子项目bind的读写权限。
+        # Non-recursive: the synthetic root is read-only without changing read/write access of explicit subproject binds.
         command += ["--remount-ro", str(workspace)]
     return command
 
@@ -318,7 +318,7 @@ def _filtered_environment() -> dict[str, str]:
             name == upper or name == name.lower()
         ):
             env[name] = value
-    # 只继承用户明确配置的正常出口；不能把开发机代理端口写成部署默认值。
+    # Inherit only egress the user explicitly configured; a development machine's proxy port must never become a deployment default.
     return env
 
 
@@ -334,37 +334,37 @@ def prepare_agy_launch(
     private_runtime: bool = False,
     browser_bridge_dir: str | Path | None = None,
 ) -> tuple[list[str], dict[str, str], str]:
-    """生成隔离argv/env及宿主启动cwd；namespace内工作目录由bwrap设置。"""
+    """Build the isolated argv/env and host launch cwd; bwrap sets the working directory inside the namespace."""
 
     if not available():
-        raise _error("sandbox_unavailable", "未找到bwrap；不会回退到未隔离的agy启动")
+        raise _error("sandbox_unavailable", "bwrap not found; agy is never started without isolation as a fallback")
     if account.allowed_env:
-        raise _error("allowed_env_unsupported", "隔离agy不接受allowed_env，避免默默继承认证秘密")
+        raise _error("allowed_env_unsupported", "Isolated agy does not accept allowed_env, so authentication secrets cannot be inherited silently")
     if not argv or not argv[0]:
-        raise _error("invalid_argv", "agy启动参数缺少已解析的官方二进制")
+        raise _error("invalid_argv", "agy launch arguments lack the resolved official binary")
     profile = validate_profile(account, state_home, protected_paths=protected_paths)
     try:
         executable = Path(argv[0]).resolve(strict=True)
     except OSError as exc:
-        raise _error("invalid_executable", f"官方agy二进制不可用：{exc}") from exc
+        raise _error("invalid_executable", f"Official agy binary unavailable: {exc}") from exc
     if not executable.is_file():
-        raise _error("invalid_executable", "argv[0]不是官方agy文件")
+        raise _error("invalid_executable", "argv[0] is not the official agy file")
 
     bridge_dir: Path | None = None
     if browser_bridge_dir is not None:
         raw_bridge = _absolute(browser_bridge_dir, "browser_bridge_dir")
         if _has_symlink_component(raw_bridge):
-            raise _error("unsafe_path", "browser_bridge_dir包含符号链接，拒绝路径逃逸")
+            raise _error("unsafe_path", "browser_bridge_dir contains a symbolic link; path escape rejected")
         bridge_dir = _canonical(raw_bridge, "browser_bridge_dir", strict=True)
         if not bridge_dir.is_dir() or bridge_dir.stat().st_uid != os.getuid():
-            raise _error("unsafe_path", "browser_bridge_dir必须是当前用户拥有的目录")
+            raise _error("unsafe_path", "browser_bridge_dir must be a directory owned by the current user")
         if stat.S_IMODE(bridge_dir.stat().st_mode) != 0o700:
-            raise _error("unsafe_path", "browser_bridge_dir权限必须为0700")
+            raise _error("unsafe_path", "browser_bridge_dir permissions must be 0700")
 
     home = _passwd_home()
     namespace_workspace = None
     if workspace is None and (workspace_include or workspace_exclude):
-        raise _error("invalid_workspace_path", "include/exclude需要明确的workspace")
+        raise _error("invalid_workspace_path", "include/exclude requires an explicit workspace")
     if workspace is not None:
         state = _canonical(state_home, "state_home", strict=False)
         namespace_workspace = _safe_workspace(
@@ -390,8 +390,8 @@ def prepare_agy_launch(
     )
 
     if bridge_dir is not None:
-        # agy 1.5先检查DISPLAY才调用xdg-open；此处只启用私有链接助手，
-        # 不挂载显示socket、不继承宿主DISPLAY，官方loopback回调仍由agy处理。
+        # agy 1.5 checks DISPLAY before calling xdg-open; only the private link helper is enabled here,
+        # without mounting a display socket or inheriting the host DISPLAY. agy still handles the official loopback callback.
         env["DISPLAY"] = ":seatmux-browser-bridge"
 
     command = [
@@ -435,11 +435,11 @@ def prepare_agy_launch(
     if bridge_dir is not None:
         command += ["--bind", str(bridge_dir), _NAMESPACE_BRIDGE]
     if private_runtime:
-        # 会话状态随namespace销毁；认证原位挂载，可由官方CLI写回，不读取或复制token。
+        # Session state is destroyed with the namespace; authentication is mounted in place so the official CLI can write back, and tokens are never read or copied.
         data = profile / ".gemini" / "antigravity-cli"
         token = data / "antigravity-oauth-token"
         if _has_symlink_component(token) or not token.is_file():
-            raise _error("auth_required", "并行任务需要所选账号已有官方认证存储；请先官方登录")
+            raise _error("auth_required", "Parallel tasks require existing official authentication storage for the selected account; sign in officially first")
         runtime = home / ".gemini" / "antigravity-cli"
         command += ["--perms", "0700", "--tmpfs", str(runtime),
                     "--bind", str(token), str(runtime / token.name)]
@@ -448,7 +448,7 @@ def prepare_agy_launch(
             if resource.exists() or resource.is_symlink():
                 valid_kind = resource.is_dir() if name in {"bin", "builtin"} else resource.is_file()
                 if _has_symlink_component(resource) or not valid_kind:
-                    raise _error("unsafe_path", "官方静态资源须为所选profile内的真实文件或目录")
+                    raise _error("unsafe_path", "Official static resources must be real files or directories inside the selected profile")
                 command += ["--ro-bind", str(resource), str(runtime / name)]
     if namespace_workspace is not None:
         command += _workspace_mounts(namespace_workspace, workspace_include, workspace_exclude)

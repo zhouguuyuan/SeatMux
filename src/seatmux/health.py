@@ -1,4 +1,4 @@
-"""服务端到期检查；页面关闭后仍运行，失败不触发交互登录。"""
+"""Server-side due checks; they keep running after the page closes, and failures never trigger interactive sign-in."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ class HealthMonitor:
         while True:
             try:
                 config = await self.configure()
-                # 首次先返回缓存，也避免启动服务立刻争抢所有账号。
+                # Return the cache first so service startup does not immediately contend for every account.
                 try:
                     await asyncio.wait_for(self.wakeup.wait(), config["health_interval"])
                 except TimeoutError:
