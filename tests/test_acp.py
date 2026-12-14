@@ -305,6 +305,7 @@ async def test_acp_repeated_cancel_waits_for_owned_cleanup(fake_agent, account, 
 @pytest.mark.asyncio
 async def test_run_request_preserves_real_acp_timeout_cleanup(fake_agent, account, tmp_path, monkeypatch):
     from types import SimpleNamespace
+
     from seatmux import operations
 
     released = []
