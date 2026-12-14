@@ -69,7 +69,7 @@ SeatMux is a **0.1 preview for Linux**. Compatibility is scoped to these adapter
 | Claude Code (`cc` / `claude`) | Native print JSON | `CLAUDE_CONFIG_DIR` | Remaining allowance is currently unavailable |
 | Codex | Native exec JSONL | `CODEX_HOME` | Remaining allowance is currently unavailable |
 
-The [support reference](README.zh-CN.md#支持范围) records version-specific validation. Installation, login, quota retrieval, and a successful real task are separate checks.
+The [support reference](docs/usage.zh-CN.md#支持范围) records version-specific validation. Installation, login, quota retrieval, and a successful real task are separate checks.
 
 ## Use it from an agent or script
 
@@ -97,11 +97,11 @@ For service consumers, `seatmux gateway` exposes task and model-message interfac
 
 Use must comply with vendor terms, including [Antigravity's restrictions on third-party wrappers and automated account rotation](https://antigravity.google/docs/faq/). Profile isolation does not change those terms. SeatMux is independently maintained and has no official vendor affiliation.
 
-Detailed login policies, quota semantics, concurrency, and the original verification notes are in the [Chinese operations reference](README.zh-CN.md). Development setup and targeted tests are in [Contributing](CONTRIBUTING.md).
+Detailed login policies, quota semantics, concurrency, and the original verification notes are in the [Chinese operations reference](docs/usage.zh-CN.md). Development setup and targeted tests are in [Contributing](CONTRIBUTING.md).
 
 ## Contribute
 
-A clearer connection guide, a reproducible quota-state fixture, or a small accessibility improvement can help new users. See the [community guide](docs/community.md) for scoped starting points. [Report issues](https://github.com/zhouguuyuan/SeatMux/issues) with sanitized versions and steps; never upload profiles, account databases, credentials, or private task content.
+A clearer connection guide, a reproducible quota-state fixture, or a small accessibility improvement can help new users. See the [community guide](docs/community.md) for scoped starting points. [Report issues](https://github.com/zhouguuyuan/SeatMux/issues/new/choose) with sanitized versions and steps; never upload profiles, account databases, credentials, or private task content.
 
 ## License
 

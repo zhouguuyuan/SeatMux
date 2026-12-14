@@ -1,0 +1,35 @@
+name: Bug report / 问题反馈
+description: Report a reproducible connection, quota-display, or task problem.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve SeatMux. English and 简体中文 are welcome.
+        Never attach profiles, account databases, credentials, private authorization URLs, or task content. For sensitive security issues, check the Security tab for private reporting options before posting publicly.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment / 运行环境
+      description: Include Linux, Python, SeatMux and official CLI versions, the client (agy / Claude Code / Codex), and foreground or service mode. Omit personal account identifiers.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction / 最小复现
+      description: Give the commands or UI steps using synthetic content. Distinguish opening authorization, verified login, quota retrieval, and starting a real task.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual result / 预期与实际结果
+      description: Describe what you expected and the observed state or error. For quota issues, distinguish unknown, stale, failed refresh, and genuine exhaustion.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Sanitized diagnostics / 脱敏诊断
+      description: Optional error code, short JSON result, or synthetic screenshot. Review every attachment; do not paste raw profiles or full private task results.
+      render: text

@@ -1,0 +1,25 @@
+name: Feature idea / 功能建议
+description: Describe an account or task workflow SeatMux could make clearer.
+body:
+  - type: markdown
+    attributes:
+      value: "English and 简体中文 are welcome. Describe the intended workflow and respect official-client permissions and vendor terms."
+  - type: textarea
+    id: problem
+    attributes:
+      label: Workflow and need / 使用场景与需求
+      description: What are you trying to understand or accomplish when connecting accounts, inspecting state, or running a task?
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Observable result / 可验证的结果
+      description: Describe the smallest useful outcome and a check for it. Clarify client/version prerequisites and privacy or task-side-effect constraints where relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and contribution / 现有替代与参与方式
+      description: Optional existing approaches, public references, or help you would like to offer. Use synthetic data, never real profiles or credentials.
