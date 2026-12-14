@@ -78,7 +78,8 @@ def test_history_retains_summary_after_account_removal_not_response(tmp_path):
         store.close()
 
 
-def test_history_and_system_api_are_loopback_bounded_and_minimal(tmp_path):
+def test_history_and_system_api_are_loopback_bounded_and_minimal(tmp_path, monkeypatch):
+    monkeypatch.setenv("HTTP_PROXY", "http://demo:synthetic-proxy-secret@proxy.invalid:7890/private")
     home = tmp_path / "state"
     store = Store(home)
     seed(store)
@@ -106,11 +107,22 @@ def test_history_and_system_api_are_loopback_bounded_and_minimal(tmp_path):
         ):
             assert client.get("/api/history", params=params).status_code == 422
         system = client.get("/api/system").json()
-        assert set(system) == {"version", "listen", "security", "history_fields"}
+        assert set(system) == {"version", "listen", "security", "history_fields", "deployment"}
+        deployment = system["deployment"]
+        assert set(deployment) == {
+            "mode", "unit", "install_method", "running_version", "installed_version",
+            "version_mismatch", "listen", "exposure", "data_home", "service_manager",
+            "proxy", "commands",
+        }
+        assert deployment["data_home"] == str(home)
+        assert deployment["exposure"] == "loopback"
+        assert deployment["proxy"]["HTTP_PROXY"] == "http://***@proxy.invalid:7890"
         assert set(system["history_fields"]) == FIELDS
         assert system["listen"] == "http://127.0.0.1:8765"
         assert system["security"]["official_cli_auth"] is True
         assert system["security"]["credential_import"] is False
         assert system["security"]["response_persisted"] is False
         payload = json.dumps(system)
-        assert "token" not in payload.lower() and str(home) not in payload
+        # 本机部署面板明确展示状态目录；认证内容及代理秘密仍不得输出。
+        assert "token" not in payload.lower()
+        assert "synthetic-proxy-secret" not in payload and "proxy.invalid:7890/private" not in payload

@@ -576,7 +576,7 @@ def create_app(home, *, port: int):
 
     @app.get("/api/system")
     async def system():
-        # 仅允许列表内元数据；不输出home、环境值、认证文件或管理令牌。
+        # 本机部署面板包含状态目录与维护命令；代理值脱敏，不输出认证文件或令牌。
         from seatmux.deploy import runtime_info
 
         return {
