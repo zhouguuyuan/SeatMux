@@ -31,6 +31,11 @@ _PROVIDER_PREFIXES = (
     "DEEPSEEK_",
     "FACTORY_",
     "OPENCODE_",
+    "GOOSE_",
+    "KILO_",
+    "KILOCODE_",
+    "DROID_",
+    "DSH_",
 )
 _ENDPOINT_NAMES = {
     "ANTHROPIC_BASE_URL",
@@ -68,15 +73,89 @@ def build_environment(
     spec: AgentSpec, account: Account, parent: Mapping[str, str] | None = None
 ) -> dict[str, str]:
     source = os.environ if parent is None else parent
-    allowed = set(account.allowed_env)
+    if account.allowed_env:
+        raise SeatMuxError("oauth_env_forbidden", "OAuth-only不接受认证环境放行；请创建独立OAuth登记。")
+    # 整个provider命名空间默认不继承，避免云平台选择、profile和bare模式绕过OAuth。
     env = {
         name: value
         for name, value in source.items()
-        if not _endpoint(name.upper()) and (not _auth(name.upper()) or name in allowed)
+        if not name.upper().startswith(_PROVIDER_PREFIXES)
+        and not _endpoint(name.upper()) and not _auth(name.upper())
+        and not name.upper().startswith(("AGY_", "AWS_", "AZURE_", "ANTIGRAVITY_"))
     }
     if account.mode == "managed" and spec.profile_env and account.profile:
         env[spec.profile_env] = account.profile
     return env
+
+
+def validate_oauth_config(spec: AgentSpec, account: Account, *, cwd=None) -> None:
+    """只检查普通配置中的认证选择器；不读任何凭据文件。"""
+    import json
+    import tomllib
+    from pathlib import Path
+
+    if not account.profile:
+        raise SeatMuxError("oauth_profile_required", "OAuth-only需要独立profile。")
+    root = Path(account.profile)
+    paths = {
+        "codex": ["config.toml"],
+        "antigravity": [".gemini/antigravity-cli/settings.json", ".gemini/config/config.json"],
+    }.get(spec.name, [])
+    configs = [root / relative for relative in paths]
+    if spec.name == "codex" and cwd is not None:
+        workspace = Path(cwd).absolute()
+        configs.extend(parent / ".codex/config.toml" for parent in (workspace, *workspace.parents))
+    for path in dict.fromkeys(configs):
+        if any(p.is_symlink() for p in (path, *path.parents)):
+            raise SeatMuxError("oauth_config_conflict", "认证配置不能通过符号链接加载外部内容。")
+        if not path.exists():
+            continue
+        try:
+            if path.stat().st_size > 131072:
+                raise ValueError("config size")
+            data = tomllib.loads(path.read_text()) if path.suffix == ".toml" else json.loads(path.read_text())
+            if not isinstance(data, dict):
+                raise ValueError("config type")
+        except (OSError, ValueError):
+            raise SeatMuxError("oauth_config_conflict", "无法安全确认profile的普通认证配置。") from None
+        if spec.name == "codex":
+            for key, value in data.items():
+                if key in {"forced_login_method", "model_provider", "cli_auth_credentials_store"}:
+                    expected = {"forced_login_method": "chatgpt", "model_provider": "openai",
+                                "cli_auth_credentials_store": "file"}[key]
+                    conflict = value != expected
+                else:
+                    conflict = any(part in key.lower() for part in (
+                        "auth", "token", "api_key", "provider", "base_url", "endpoint", "issuer",
+                    ))
+                if conflict:
+                    raise SeatMuxError("oauth_config_conflict", "独立profile存在非官方OAuth认证/路由配置。")
+        else:
+            auth = data.get("auth", {})
+            user = data.get("userSettings", {})
+            if (not isinstance(auth, dict) or not isinstance(user, dict)
+                    or auth.get("type", "oauth-personal") != "oauth-personal"
+                    or data.get("modelProvider", "") != ""
+                    or data.get("gcp") or user.get("enableAdc")
+                    or data.get("useG1Credits")):
+                raise SeatMuxError("oauth_config_conflict", "agy仅支持个人OAuth；禁止API/ADC/Cloud和额外credits。")
+
+
+def official_command(spec: AgentSpec, account: Account, args, *, cwd=None) -> list[str]:
+    """固定认证策略；登录、核验和执行共用，不修改官方凭据。"""
+    from seatmux.adapters.registry import resolve_executable
+
+    validate_oauth_config(spec, account, cwd=cwd)
+    binary = resolve_executable(spec, account)
+    if spec.name == "claude":
+        return [binary, "--setting-sources", "", "--settings",
+                '{"forceLoginMethod":"claudeai"}', *args]
+    if spec.name == "codex":
+        return [binary, "-c", 'forced_login_method="chatgpt"',
+                "-c", 'model_provider="openai"',
+                "-c", 'cli_auth_credentials_store="file"',
+                "-c", 'chatgpt_base_url="https://chatgpt.com/backend-api/"', *args]
+    return [binary, *args]
 
 
 def redact(text: str) -> str:
@@ -98,21 +177,32 @@ class ProcessResult:
     status: str = "completed"
 
 
-async def terminate_process(process: asyncio.subprocess.Process, grace: float = 0.3) -> None:
-    """只对start_new_session创建的自有进程组使用；同时回收持有pipe的子孙。"""
+async def terminate_process(process: asyncio.subprocess.Process, grace: float = 0.3) -> str:
+    """回收自有进程组；返回实际信号操作与真实退出码共同证明的清理结果。"""
+    running = process.returncode is None
+    sent_term = False
     try:
         os.killpg(process.pid, signal.SIGTERM)
+        sent_term = True
     except ProcessLookupError:
         pass
     try:
         await asyncio.wait_for(process.wait(), grace)
     except TimeoutError:
         pass
+    killed_main = process.returncode is None
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
     await process.wait()
+    if killed_main:
+        return "killed"
+    if process.returncode == 0:
+        return "exited"
+    if running and sent_term and process.returncode == -signal.SIGTERM:
+        return "terminated"
+    return "failed"
 
 
 async def run_process(
@@ -124,20 +214,28 @@ async def run_process(
     timeout: float = 300,
     max_output_bytes: int = 8388608,
     umask: int = -1,
+    deadline: float | None = None,
 ) -> ProcessResult:
     if timeout <= 0 or max_output_bytes <= 0:
         raise SeatMuxError("invalid_process_limits", "进程超时和输出上限必须为正数")
+    loop = asyncio.get_running_loop()
+    deadline = min(loop.time() + timeout, deadline) if deadline is not None else loop.time() + timeout
+    if loop.time() >= deadline:
+        return ProcessResult(status="timeout")
     try:
-        process = await asyncio.create_subprocess_exec(
-            *argv,
-            cwd=cwd,
-            env=env,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
-            umask=umask,
-        )
+        async with asyncio.timeout_at(deadline):
+            process = await asyncio.create_subprocess_exec(
+                *argv,
+                cwd=cwd,
+                env=env,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+                umask=umask,
+            )
+    except TimeoutError:
+        return ProcessResult(status="timeout")
     except OSError as exc:
         raise SeatMuxError("spawn_failed", f"无法启动官方CLI：{redact(str(exc))}", 69) from exc
     out, err = bytearray(), bytearray()
@@ -172,27 +270,33 @@ async def run_process(
     ]
     status = "completed"
     try:
-        async with asyncio.timeout(timeout):
+        async with asyncio.timeout_at(deadline):
             await asyncio.gather(*tasks)
     except TimeoutError:
         status = "timeout"
-        await terminate_process(process)
     except OutputLimit:
         status = "output_limit"
-        await terminate_process(process)
-    except asyncio.CancelledError:
-        await asyncio.shield(terminate_process(process))
-        raise
-    except BaseException:
-        await terminate_process(process)
-        raise
     finally:
-        for task in tasks:
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        # 即使leader正常退出，也不留下它派生的后台进程。
-        await terminate_process(process)
+        async def cleanup():
+            # 即使leader正常退出，也不留下它派生的后台进程。
+            try:
+                await terminate_process(process)
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+        cleanup_task = asyncio.create_task(cleanup(), name="seatmux.process.cleanup")
+        cancelled = False
+        while True:
+            try:
+                await asyncio.shield(cleanup_task)
+                break
+            except asyncio.CancelledError:
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError
     return ProcessResult(
         out.decode(errors="replace"),
         redact(err.decode(errors="replace")),

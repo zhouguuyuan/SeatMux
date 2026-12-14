@@ -24,12 +24,11 @@ def test_environment_isolation_without_changing_parent(tmp_path):
         "GOOGLE_APPLICATION_CREDENTIALS": "/private/path",
         "CLAUDE_CONFIG_DIR": "/previous/profile",
     }
-    account = Account(
-        "new", "codex", str(tmp_path), allowed_env=("OPENAI_API_KEY", "OPENAI_BASE_URL")
-    )
+    account = Account("new", "codex", str(tmp_path))
     env = build_environment(get_agent("codex"), account, parent)
     assert env["CODEX_HOME"] == str(tmp_path)
-    assert env["OPENAI_API_KEY"] == "explicit"
+    assert 'OPENAI_API_KEY' not in env
+    assert 'CLAUDE_CONFIG_DIR' not in env
     assert "OPENAI_BASE_URL" not in env and "ANTHROPIC_AUTH_TOKEN" not in env
     assert "GOOGLE_GEMINI_BASE_URL" not in env and "GOOGLE_APPLICATION_CREDENTIALS" not in env
     assert env["HTTP_PROXY"] == parent["HTTP_PROXY"]
@@ -116,3 +115,31 @@ async def test_output_limit_and_stderr_do_not_deadlock(tmp_path):
     )
     assert result.status == "output_limit"
     assert len(result.stderr) <= 1024
+
+
+@pytest.mark.asyncio
+async def test_process_startup_obeys_total_budget(tmp_path, monkeypatch):
+    entered = asyncio.Event()
+
+    async def delayed_spawn(*args, **kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", delayed_spawn)
+    result = await asyncio.wait_for(run_process(
+        [sys.executable, "-c", "pass"], cwd=str(tmp_path), env={}, timeout=0.05,
+    ), 1)
+    assert entered.is_set() and result.status == "timeout" and result.returncode is None
+
+
+@pytest.mark.asyncio
+async def test_expired_deadline_does_not_start_process(tmp_path, monkeypatch):
+    async def unexpected_spawn(*args, **kwargs):
+        pytest.fail("预算已耗尽，不应启动官方进程")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", unexpected_spawn)
+    result = await run_process(
+        [sys.executable, "-c", "pass"], cwd=str(tmp_path), env={}, timeout=300,
+        deadline=asyncio.get_running_loop().time() - 1,
+    )
+    assert result.status == "timeout" and result.returncode is None

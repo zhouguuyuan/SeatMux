@@ -9,7 +9,6 @@ from seatmux.models import Account, RunResult, SeatMuxError
 from seatmux.store import Store
 from seatmux.web import create_app
 
-TOKEN = "synthetic-history-token"
 FIELDS = {"account", "agent", "model", "status", "native_exit_code", "duration", "finished"}
 
 
@@ -66,7 +65,7 @@ def test_history_bounds(tmp_path, kwargs):
 def test_history_retains_summary_after_account_removal_not_response(tmp_path):
     store = Store(tmp_path)
     try:
-        store.add_account(Account("one", "codex", mode="current"))
+        store.add_account(Account("one", "codex", profile=str(tmp_path / 'profiles' / 'one')))
         _, lease = store.reserve("codex", "default", "one")
         store.release(
             lease, RunResult("codex", "one", status="success", response="PRIVATE_BODY_SENTINEL")
@@ -79,17 +78,15 @@ def test_history_retains_summary_after_account_removal_not_response(tmp_path):
         store.close()
 
 
-def test_history_and_system_api_are_authenticated_bounded_and_minimal(tmp_path):
+def test_history_and_system_api_are_loopback_bounded_and_minimal(tmp_path):
     home = tmp_path / "state"
     store = Store(home)
     seed(store)
     store.close()
-    app = create_app(home, token=TOKEN, port=8765)
-    with TestClient(
-        app, base_url="http://127.0.0.1:8765", headers={"X-SeatMux-Token": TOKEN}
-    ) as client:
+    app = create_app(home, port=8765)
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         for endpoint in ("/api/history", "/api/system"):
-            assert client.get(endpoint, headers={"X-SeatMux-Token": ""}).status_code == 401
+            assert client.get(endpoint).status_code == 200
             assert (
                 client.get(endpoint, headers={"Origin": "https://other.invalid"}).status_code == 403
             )
@@ -116,4 +113,4 @@ def test_history_and_system_api_are_authenticated_bounded_and_minimal(tmp_path):
         assert system["security"]["credential_import"] is False
         assert system["security"]["response_persisted"] is False
         payload = json.dumps(system)
-        assert TOKEN not in payload and str(home) not in payload
+        assert "token" not in payload.lower() and str(home) not in payload

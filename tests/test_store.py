@@ -1,3 +1,6 @@
+import sqlite3
+import subprocess
+import sys
 from dataclasses import replace
 
 import pytest
@@ -83,3 +86,46 @@ def test_disabled_and_dead_owner_are_not_permanent_locks(tmp_path):
         store.reserve("codex", "default", "one")
     assert exc.value.code == "account_disabled"
     store.close()
+
+
+def test_failed_second_connection_preserves_existing_write_lock(tmp_path, monkeypatch):
+    store = Store(tmp_path / "state")
+    # 使用回滚日志显式持有主文件锁，避免WAL版本差异掩盖裸close释放POSIX锁。
+    store.db.execute("PRAGMA journal_mode=DELETE")
+    store.db.execute("BEGIN IMMEDIATE")
+
+    def probe_lock():
+        return subprocess.run(
+            [sys.executable, "-c", """
+import sqlite3, sys
+connection = sqlite3.connect(sys.argv[1], timeout=0)
+try:
+    connection.execute('BEGIN IMMEDIATE')
+except sqlite3.OperationalError as error:
+    if error.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+        raise
+    print('locked')
+else:
+    connection.rollback()
+    print('unexpectedly unlocked')
+    sys.exit(1)
+finally:
+    connection.close()
+""", str(store.path)],
+            capture_output=True, text=True, timeout=5,
+        )
+
+    def fail_connect(*args, **kwargs):
+        raise sqlite3.OperationalError("synthetic connection failure")
+
+    try:
+        before = probe_lock()
+        assert before.returncode == 0, before.stdout + before.stderr
+        monkeypatch.setattr("seatmux.store.sqlite3.connect", fail_connect)
+        with pytest.raises(sqlite3.OperationalError, match="synthetic connection failure"):
+            Store(store.home)
+        after = probe_lock()
+        assert after.returncode == 0, after.stdout + after.stderr
+    finally:
+        store.db.rollback()
+        store.close()

@@ -154,6 +154,8 @@ async def test_acp_end_to_end_collects_updates_and_usage(fake_agent, account, tm
     assert result.response == "hello world"
     assert result.session_id == "fake-session"
     assert result.usage == {"total_tokens": 9, "input_tokens": 5, "output_tokens": 4}
+    assert result.protocol == "acp" and result.stop_reason == "end_turn"
+    assert result.native_exit_code == 0 and result.process_cleanup == "exited"
 
 
 @pytest.mark.asyncio
@@ -181,8 +183,10 @@ async def test_acp_timeout_reaps_process_and_stderr_reader(fake_agent, account, 
     env = dict(os.environ, FAKE_ACP_MODE="timeout")
     result = await execute_acp(fake_agent, request(tmp_path, timeout=0.1), account, env)
 
-    assert result.status == "error"
+    assert result.status == "timeout"
     assert result.error and result.error["code"] == "timeout"
+    assert result.protocol == "acp"
+    assert result.native_exit_code == -15 and result.process_cleanup == "terminated"
 
 
 @pytest.mark.asyncio
@@ -220,3 +224,104 @@ async def test_acp_cancelled_turn_is_not_success(fake_agent, account, tmp_path):
     )
     assert result.status == "error"
     assert result.error["code"] == "incomplete_turn"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending,expected_status,expected_code,cleanup", [
+    ("import time; time.sleep(30)", "success", -15, "terminated"),
+    ("import os, signal; os.kill(os.getpid(), signal.SIGKILL)", "error", -9, "failed"),
+    ("import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)",
+     "error", -9, "killed"),
+])
+async def test_actual_persistent_process_cleanup_is_not_forged(
+    fake_agent, account, tmp_path, ending, expected_status, expected_code, cleanup,
+):
+    script = Path(fake_agent[1])
+    script.write_text(FAKE_AGENT + "\n" + ending + "\n")
+    result = await execute_acp(fake_agent, request(tmp_path), account, dict(os.environ))
+    assert result.stop_reason == "end_turn"
+    assert result.status == expected_status
+    assert result.native_exit_code == expected_code
+    assert result.process_cleanup == cleanup
+
+
+@pytest.mark.asyncio
+async def test_acp_startup_is_inside_timeout(fake_agent, account, tmp_path, monkeypatch):
+    entered = asyncio.Event()
+
+    async def delayed_spawn(*args, **kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", delayed_spawn)
+    result = await asyncio.wait_for(
+        execute_acp(fake_agent, request(tmp_path, timeout=0.05), account, dict(os.environ)), 1,
+    )
+    assert entered.is_set() and result.status == "timeout"
+    assert result.protocol == "acp" and result.native_exit_code is None
+    assert result.process_cleanup == "failed"
+
+
+@pytest.mark.asyncio
+async def test_acp_repeated_cancel_waits_for_owned_cleanup(fake_agent, account, tmp_path, monkeypatch):
+    from seatmux.adapters import acp as adapter
+
+    original = adapter._terminate
+    entered = asyncio.Event()
+    gate = asyncio.Event()
+    reaped = []
+
+    async def terminate(process):
+        entered.set()
+        await gate.wait()
+        outcome = await original(process)
+        reaped.append(process.returncode)
+        return outcome
+
+    monkeypatch.setattr(adapter, "_terminate", terminate)
+    task = asyncio.create_task(execute_acp(
+        fake_agent, request(tmp_path, timeout=0.1), account,
+        dict(os.environ, FAKE_ACP_MODE="timeout"),
+    ))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        gate.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 2)
+        assert reaped == [-15]
+        assert not [t for t in asyncio.all_tasks() if t.get_name() == "seatmux.acp.cleanup"]
+    finally:
+        gate.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_run_request_preserves_real_acp_timeout_cleanup(fake_agent, account, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from seatmux import operations
+
+    released = []
+    store = SimpleNamespace(home=tmp_path, accounts=lambda: [],
+                            release=lambda lease, result: released.append((lease, result)))
+    spec = SimpleNamespace(name="copilot", backend="acp", run_args=())
+
+    async def reserve(store, request, **kwargs):
+        await asyncio.sleep(0.05)
+        return spec, request, account, "test-lease"
+
+    monkeypatch.setattr(operations, "reserve_request", reserve)
+    monkeypatch.setattr(operations, "official_command", lambda *args: fake_agent)
+    monkeypatch.setattr(operations, "build_environment",
+                        lambda *args: dict(os.environ, FAKE_ACP_MODE="timeout"))
+    result = await operations.run_request(store, request(tmp_path, timeout=0.2))
+    assert result.status == "timeout" and result.protocol == "acp"
+    assert result.native_exit_code == -15 and result.process_cleanup == "terminated"
+    assert 0.2 <= result.duration_seconds < 1.5
+    assert released == [("test-lease", result)]

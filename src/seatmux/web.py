@@ -1,10 +1,10 @@
-"""仅本机访问的管理前端；官方认证始终在原生终端完成。"""
+"""免令牌的本机管理前端；只委托官方 CLI 认证，不接收认证秘密。"""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
-import secrets
 import shlex
 import shutil
 import socket
@@ -14,6 +14,7 @@ import sys
 import time
 import uuid
 import webbrowser
+from collections import deque
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -25,9 +26,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from seatmux import __version__
-from seatmux.adapters.registry import AGENTS, get_agent, resolve_executable
+from seatmux.adapters.registry import AGENTS, ALIASES, get_agent, resolve_executable
+from seatmux.defaults import DEFAULT_MODELS
+from seatmux.login import LoginSessions
 from seatmux.models import RunRequest, SeatMuxError
 from seatmux.operations import (
+    QuotaPool,
     account_rows,
     isolation_kind,
     managed_supported,
@@ -37,6 +41,7 @@ from seatmux.operations import (
 )
 from seatmux.runtime import redact
 from seatmux.store import Store
+from seatmux.verification import detect_installations, oauth_accepted, verify_account
 
 
 class Input(BaseModel):
@@ -53,6 +58,24 @@ class AddAccount(Input):
 class ChangeAccount(Input):
     label: str | None = Field(default=None, max_length=120)
     enabled: bool | None = None
+    max_parallel: int | None = Field(default=None, ge=0)
+
+
+class Settings(Input):
+    task_parallelism: int | None = Field(default=None, ge=1)
+    task_queue_limit: int | None = Field(default=None, ge=0)
+    check_parallelism: int | None = Field(default=None, ge=1)
+    check_queue_limit: int | None = Field(default=None, ge=0)
+    health_interval: float | None = Field(default=None, ge=1)
+    quota_transport: Literal["auto", "cli"] | None = None
+
+
+class Login(Input):
+    mode: Literal["auto", "terminal"] = "auto"
+
+
+class PermissionDecision(Input):
+    option_id: str = Field(min_length=1, max_length=256)
 
 
 class ConfirmRemoval(Input):
@@ -63,6 +86,7 @@ class Refresh(Input):
     agent: str = Field(min_length=1, max_length=64)
     account: str | None = Field(default=None, max_length=64)
     group: Literal["gemini", "3p"] = "gemini"
+    only_stale: bool = False
 
 
 class Run(Input):
@@ -77,86 +101,207 @@ class Run(Input):
 class Jobs:
     """Web会话内的结果缓存；路由/租约仍然只有Store一个来源。"""
 
-    def __init__(self, home):
+    def __init__(self, home, *, max_running=3, max_queued=32, retention=20):
         self.home = home
+        self.max_running = max_running
+        self.max_queued = max_queued
+        self.retention = retention
         self.rows = {}
+        self.completions = {}
         self.tasks = {}
+        self.pending = deque()
+        self.operations = {}
+        self.dedup = {}
+        self.closing = False
         self.launchers = []
         self.login_requests = {}
+        self.permissions = {}
+        self.check_running = 3
+        self.check_queued = 64
 
-    def start(self, kind, operation, **metadata):
-        if any(not task.done() for task in self.tasks.values()):
-            raise SeatMuxError("ui_busy", "已有前端任务正在执行；请等待完成或取消后再操作")
-        # 正文仅存在内存，限制为最近20个完成结果，不影响账号条数。
-        for key in list(self.rows)[:-19]:
-            if self.rows[key]["status"] != "running":
-                self.rows.pop(key)
-                self.tasks.pop(key, None)
+    @staticmethod
+    def is_check(kind):
+        return kind not in {"run", "model"}
+
+    def lane_counts(self, check):
+        return (sum(self.is_check(self.rows[key]["kind"]) == check for key in self.tasks),
+                sum(self.is_check(self.rows[key]["kind"]) == check for key in self.pending))
+
+    @property
+    def counts(self):
+        return {"running": len(self.tasks), "queued": len(self.pending)}
+
+    def start(self, kind, operation, *, dedupe=None, **metadata):
+        if self.closing:
+            raise SeatMuxError("service_stopping", "服务正在关闭，请稍后重新连接")
+        if dedupe is not None and dedupe in self.dedup:
+            return self.rows[self.dedup[dedupe]]
+        check = self.is_check(kind)
+        running, queued = self.lane_counts(check)
+        limit, queue_limit = ((self.check_running, self.check_queued) if check
+                              else (self.max_running, self.max_queued))
+        if running >= limit and queued >= queue_limit:
+            raise SeatMuxError("queue_full", "该类请求等待队列已满；请等待完成或取消请求")
         key = uuid.uuid4().hex
-        row = {**metadata, "id": key, "kind": kind, "status": "running", "created_at": time.time()}
+        row = {**metadata, "id": key, "kind": kind, "status": "queued", "created_at": time.time()}
         self.rows[key] = row
+        self.completions[key] = asyncio.get_running_loop().create_future()
+        self.operations[key] = operation
+        self.pending.append(key)
+        if dedupe is not None:
+            self.dedup[dedupe] = key
+        self._drain()
+        return row
 
-        async def execute():
-            store = None
-            try:
-                store = Store(self.home)
-                result = await operation(store)
-                row["result"] = result
-                if kind == "run":
-                    row["status"] = "success" if result["status"] == "success" else "error"
-                    if result.get("error"):
-                        row["error"] = result["error"]
+    def _drain(self):
+        # 等待项仅保存闭包，不为每个排队请求创建 Task 或提前持有账号租约。
+        for _ in range(len(self.pending)):
+            if self.closing:
+                break
+            key = self.pending.popleft()
+            check = self.is_check(self.rows[key]["kind"])
+            limit = self.check_running if check else self.max_running
+            if self.lane_counts(check)[0] >= limit:
+                self.pending.append(key)
+                continue
+            operation = self.operations.pop(key)
+            self.rows[key].update(status="running", started_at=time.time())
+            self.tasks[key] = asyncio.create_task(
+                self._execute(key, operation), name=f"seatmux.web.{self.rows[key]['kind']}.{key}"
+            )
+
+    def _finish(self, key):
+        completion = self.completions.get(key)
+        if completion is not None and not completion.done():
+            completion.set_result(self.rows[key])
+        self.tasks.pop(key, None)
+        self.operations.pop(key, None)
+        self.dedup = {target: value for target, value in self.dedup.items() if value != key}
+        # 仅淘汰已结束结果；排队和运行项不会因其他任务完成而消失。
+        ended = sorted(
+            (row for row in self.rows.values() if row["status"] not in {"running", "queued"}),
+            key=lambda row: row["finished_at"],
+        )
+        for row in ended[:max(0, len(ended) - self.retention)]:
+            self.rows.pop(row["id"], None)
+            self.completions.pop(row["id"], None)
+        self._drain()
+
+    async def _execute(self, key, operation):
+        row = self.rows[key]
+        store = None
+        try:
+            store = Store(self.home)
+            result = await operation(store)
+            row["result"] = result
+            if row["kind"] in {"run", "model"}:
+                ok = result["status"] == "success" or (row["kind"] == "model" and result["status"] == "tool_use")
+                row["status"] = "success" if ok else "error"
+                if result.get("error"):
+                    row["error"] = result["error"]
+            elif row["kind"] in {"verify", "agents"}:
+                if row["kind"] == "verify":
+                    verification = result["verification"]
+                    ok = oauth_accepted(verification)
+                    error = verification.get("error")
                 else:
-                    ok = bool(result["snapshots"]) and all(
-                        q["available"] for q in result["snapshots"]
-                    )
-                    row["status"] = "success" if ok else "error"
-                    if not ok:
-                        row["error"] = {
-                            "code": "quota_unavailable",
-                            "message": "部分配额未知或查询失败，请查看具体账号结果",
-                        }
-            except asyncio.CancelledError:
-                row["status"] = "cancelled"
-                row["error"] = {"code": "cancelled", "message": "任务已取消并回收自有进程"}
-                raise
-            except SeatMuxError as exc:
-                row["status"] = "error"
-                row["error"] = {"code": exc.code, "message": redact(exc.message)}
-            except Exception as exc:
-                row["status"] = "error"
-                row["error"] = {"code": "operation_failed", "message": redact(str(exc))}
-            finally:
+                    ok = all(item["installed"] for item in result["installations"])
+                    error = {"code": "cli_unavailable", "message": "部分官方CLI未通过安装检测。"}
+                row["status"] = "success" if ok else "error"
+                if not ok:
+                    row["error"] = error or {"code": "auth_unverified", "message": "登录态尚未核实。"}
+            else:
+                ok = all(q.get("error") is None and q.get("windows")
+                         for q in result["snapshots"])
+                row["status"] = "success" if ok else "error"
+                if not ok:
+                    row["error"] = {
+                        "code": "quota_unavailable",
+                        "message": "部分配额未知或查询失败，请查看逐账号结果",
+                    }
+        except asyncio.CancelledError:
+            row["status"] = "cancelled"
+            row["error"] = {"code": "cancelled", "message": "任务已取消并回收自有进程"}
+            raise
+        except SeatMuxError as exc:
+            row["status"] = "error"
+            row["error"] = {"code": exc.code, "message": redact(exc.message)}
+        except Exception as exc:
+            row["status"] = "error"
+            row["error"] = {"code": "operation_failed", "message": redact(str(exc))}
+        finally:
+            try:
                 if store is not None:
                     store.close()
+            finally:
                 row["finished_at"] = time.time()
-
-        self.tasks[key] = asyncio.create_task(execute(), name=f"seatmux.web.{kind}.{key}")
-        return row
+                self._finish(key)
 
     def get(self, key):
         if key not in self.rows:
             raise SeatMuxError("job_not_found", "任务不存在或已从本次会话内存缓存移出")
         return self.rows[key]
 
+    def wait(self, key):
+        self.get(key)
+        return asyncio.shield(self.completions[key])
+
     async def cancel(self, key):
         row = self.get(key)
         task = self.tasks.get(key)
-        if task is not None and not task.done():
-            task.cancel()
+        if row["status"] == "queued":
+            self.pending.remove(key)
+        elif task is not None and not task.done():
+            if not task.cancelling():
+                task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-            # task在第一次调度前就取消时，协程finally不会执行。
-            if row["status"] == "running":
-                row.update(
-                    status="cancelled",
-                    finished_at=time.time(),
-                    error={"code": "cancelled", "message": "任务已取消"},
-                )
+        # 包括排队取消和首次调度前取消，此时协程的 finally 尚未运行。
+        if row["status"] in {"running", "queued"}:
+            row.update(
+                status="cancelled",
+                finished_at=time.time(),
+                error={"code": "cancelled", "message": "任务已取消"},
+            )
+            self._finish(key)
+        return row
+
+    async def request_permission(self, key, session_id, tool_call, options):
+        row = self.get(key)
+        choices = [o for o in options if o.kind in {"allow_once", "reject_once"}]
+        if not choices:
+            return None
+        detail = json.dumps(tool_call.model_dump(mode="json", by_alias=True, exclude_none=True),
+                            ensure_ascii=False)
+        # 过大的权限请求不截断后批准，避免隐藏实际命令或路径。
+        if len(detail.encode()) > 65536:
+            return None
+        ident = uuid.uuid4().hex
+        future = asyncio.get_running_loop().create_future()
+        entry = {"id": ident, "detail": redact(detail),
+                 "options": [{"id": o.option_id, "name": o.name, "kind": o.kind} for o in choices]}
+        row.setdefault("permissions", []).append(entry)
+        self.permissions[(key, ident)] = future
+        try:
+            return await future
+        finally:
+            row["permissions"].remove(entry)
+            self.permissions.pop((key, ident), None)
+
+    def resolve_permission(self, key, ident, option_id):
+        row = self.get(key)
+        future = self.permissions.get((key, ident))
+        entry = next((p for p in row.get("permissions", []) if p["id"] == ident), None)
+        if row["status"] != "running" or future is None or future.done() or entry is None:
+            raise SeatMuxError("permission_not_pending", "权限请求已处理、过期或任务已结束")
+        if option_id not in {o["id"] for o in entry["options"]}:
+            raise SeatMuxError("invalid_permission_option", "只能选择本次权限请求提供的选项")
+        future.set_result(option_id)
         return row
 
     async def close(self):
-        for key in list(self.tasks):
-            await self.cancel(key)
+        self.closing = True
+        keys = [key for key, row in self.rows.items() if row["status"] in {"running", "queued"}]
+        await asyncio.gather(*(self.cancel(key) for key in keys))
         # 官方登录终端已交给用户，不关闭用户的终端或篡改登录态。
         self.reap_launchers()
 
@@ -198,6 +343,11 @@ async def open_login(home, account, jobs):
     resolve_executable(spec, account)
     command = login_command(home, account)
     fallback = shlex.join(command)
+    details = {
+        "command": fallback,
+        "login_hint": spec.login_hint,
+        "login_url": spec.login_url or spec.install_url,
+    }
     launcher = shutil.which("xdg-terminal-exec")
     if not launcher or not (
         sys.platform.startswith("linux")
@@ -205,9 +355,12 @@ async def open_login(home, account, jobs):
     ):
         return {
             "status": "terminal_unavailable",
-            "message": "当前没有可用GUI/系统终端，请复制命令到本机终端执行",
-            "command": fallback,
+            "message": "当前没有可用GUI/系统终端，请复制命令到本机终端执行；这不表示认证已成功。",
+            **details,
         }
+    jobs.reap_launchers()
+    if any(name == account.name for name, _process in jobs.launchers):
+        return dict(jobs.login_requests[account.name], **details)
     jobs.login_requests.pop(account.name, None)
     try:
         process = subprocess.Popen(
@@ -218,27 +371,47 @@ async def open_login(home, account, jobs):
             start_new_session=True,
         )
     except OSError as exc:
-        return {"status": "terminal_unavailable", "message": redact(str(exc)), "command": fallback}
+        return {"status": "terminal_unavailable", "message": redact(str(exc)), **details}
     jobs.launchers.append((account.name, process))
-    await asyncio.sleep(0.15)
-    jobs.reap_launchers()
-    result = jobs.login_requests.get(account.name)
-    if result and result["status"] == "terminal_unavailable":
-        return dict(result, command=fallback)
     result = {
         "status": "terminal_requested",
-        "message": "已请求打开官方登录终端；完成后请刷新验证。这不表示认证已成功。",
-        "command": fallback,
+        "message": "已请求打开官方登录／配置终端；请按官方步骤操作。这不表示认证已成功。",
+        **details,
     }
     jobs.login_requests[account.name] = result
-    return result
+    await asyncio.sleep(0.15)
+    jobs.reap_launchers()
+    return dict(jobs.login_requests.get(account.name, result), **details)
 
 
-def create_app(home, *, token: str, port: int):
+def create_app(home, *, port: int):
     home = Path(home).expanduser().resolve()
-    expected_host = f"127.0.0.1:{port}"
-    expected_origin = f"http://{expected_host}"
-    jobs = Jobs(home)
+    allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    expected_origin = f"http://127.0.0.1:{port}"
+    from seatmux.checks import CheckBudget
+    from seatmux.health import HealthMonitor
+    from seatmux.settings import read_settings, update_settings
+    from seatmux.verification import VerificationPool
+
+    config = read_settings(home)
+    jobs = Jobs(home, max_running=config["task_parallelism"], max_queued=config["task_queue_limit"])
+    jobs.check_running, jobs.check_queued = config["check_parallelism"], config["check_queue_limit"]
+    check_budget = CheckBudget(config["check_parallelism"])
+    quota_pool = QuotaPool(home, budget=check_budget)
+    verification_pool = VerificationPool(home, check_budget)
+    quota_pool.verifications = verification_pool
+    logins = LoginSessions(home, quota_pool=quota_pool)
+    installations = {}
+
+    async def apply_settings():
+        config = read_settings(home)
+        jobs.max_running, jobs.max_queued = config["task_parallelism"], config["task_queue_limit"]
+        jobs.check_running, jobs.check_queued = config["check_parallelism"], config["check_queue_limit"]
+        await check_budget.resize(config["check_parallelism"])
+        jobs._drain()
+        return config
+
+    monitor = HealthMonitor(home, quota_pool, verification_pool, apply_settings)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -249,37 +422,53 @@ def create_app(home, *, token: str, port: int):
             asyncio.get_running_loop().call_later(
                 0.3, lambda: asyncio.create_task(asyncio.to_thread(webbrowser.open, url))
             )
+        monitor.start()
         try:
             yield
         finally:
+            await monitor.close()
+            await logins.close()
             await jobs.close()
+            await verification_pool.close()
+            await quota_pool.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.jobs = jobs
+    app.state.logins = logins
+    app.state.health = monitor
+
+    @app.get("/api/settings")
+    async def settings_get():
+        return {"settings": await apply_settings()}
+
+    @app.patch("/api/settings")
+    async def settings_patch(data: Settings):
+        interval_changed = (data.health_interval is not None
+                            and data.health_interval != read_settings(home)["health_interval"])
+        update_settings(home, data.model_dump(exclude_none=True))
+        config = await apply_settings()
+        if interval_changed:
+            monitor.wakeup.set()
+        return {"settings": config}
 
     @app.middleware("http")
     async def boundary(request: Request, call_next):
-        if request.headers.get("host") != expected_host:
+        host = request.headers.get("host", "")
+        if host not in allowed_hosts:
             return JSONResponse(
-                {"error": {"code": "invalid_host", "message": "仅接受启动链接中的本机地址"}},
+                {"error": {"code": "invalid_host", "message": "仅接受本机 loopback 地址与实际端口"}},
                 status_code=403,
             )
         origin = request.headers.get("origin")
-        if origin is not None and origin != expected_origin:
+        if origin is not None and origin != f"http://{host}":
             return JSONResponse(
                 {"error": {"code": "invalid_origin", "message": "拒绝跨站请求"}}, status_code=403
             )
-        if request.url.path.startswith("/api/"):
-            provided = request.headers.get("x-seatmux-token", "")
-            if not secrets.compare_digest(provided.encode(), token.encode()):
+        if request.url.path.startswith(("/api/", "/v1/")):
+            if request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
                 return JSONResponse(
-                    {
-                        "error": {
-                            "code": "unauthorized",
-                            "message": "请从seatmux ui打印的本机启动链接打开",
-                        }
-                    },
-                    status_code=401,
+                    {"error": {"code": "cross_site_request", "message": "拒绝跨源浏览器请求"}},
+                    status_code=403,
                 )
             if request.method in {"POST", "PATCH", "DELETE"}:
                 if request.headers.get("content-type", "").split(";", 1)[0] != "application/json":
@@ -318,10 +507,14 @@ def create_app(home, *, token: str, port: int):
     @app.exception_handler(SeatMuxError)
     async def expected_error(request, exc):
         code = (
-            404
-            if exc.code in {"account_not_found", "job_not_found"}
+            429
+            if exc.code == "queue_full"
+            else 503
+            if exc.code == "service_stopping"
+            else 404
+            if exc.code in {"account_not_found", "job_not_found", "login_not_found"}
             else 409
-            if exc.code in {"account_busy", "account_conflict", "ui_busy"}
+            if exc.code in {"account_busy", "account_conflict", "permission_not_pending"}
             else 400
         )
         return JSONResponse(
@@ -335,18 +528,34 @@ def create_app(home, *, token: str, port: int):
             {"error": {"code": "local_error", "message": redact(str(exc))}}, status_code=500
         )
 
+    @app.get("/api/health")
+    async def health():
+        return {"status": "ok", "app": "seatmux", "pid": os.getpid(), "version": __version__}
+
     @app.get("/api/agents")
     async def agents():
-        return {
-            "agents": [
-                dict(
-                    asdict(spec),
-                    profile_isolation=isolation_kind(spec),
-                    managed_supported=managed_supported(spec),
-                )
-                for spec in AGENTS.values()
-            ]
-        }
+        with connection(home) as store:
+            return {
+                "agents": [
+                    dict(
+                        asdict(spec),
+                        profile_isolation=isolation_kind(spec),
+                        managed_supported=managed_supported(spec),
+                        installation=installations.get(spec.name),
+                        last_success=store.last_success(spec.name),
+                    )
+                    for spec in AGENTS.values()
+                ]
+            }
+
+    @app.post("/api/agents/check", status_code=202)
+    async def check_agents(data: Input):
+        async def operation(store):
+            rows = await detect_installations()
+            installations.update({row["agent"]: row for row in rows})
+            return {"installations": rows}
+
+        return {"job": jobs.start("agents", operation, dedupe=("installations",))}
 
     @app.get("/api/history")
     async def history(
@@ -360,7 +569,7 @@ def create_app(home, *, token: str, port: int):
             return store.run_history(
                 page=page,
                 page_size=page_size,
-                agent=get_agent(agent).name if agent else None,
+                agent=ALIASES.get(agent, agent) if agent else None,
                 account=account,
                 status=status,
             )
@@ -368,15 +577,23 @@ def create_app(home, *, token: str, port: int):
     @app.get("/api/system")
     async def system():
         # 仅允许列表内元数据；不输出home、环境值、认证文件或管理令牌。
+        from seatmux.deploy import runtime_info
+
         return {
             "version": __version__,
             "listen": expected_origin,
+            "deployment": await asyncio.to_thread(runtime_info, home, port),
             "security": {
                 "loopback_only": True,
                 "official_cli_auth": True,
                 "credential_import": False,
-                "web_job_parallelism": 1,
-                "result_retention": 20,
+                "web_job_parallelism": jobs.max_running,
+                "web_queue_limit": jobs.max_queued,
+                "quota_parallelism": quota_pool.concurrency,
+                "check_parallelism": jobs.check_running,
+                "check_queue_limit": jobs.check_queued,
+                "server_health_checks": True,
+                "result_retention": jobs.retention,
                 "response_persisted": False,
             },
             "history_fields": [
@@ -390,12 +607,22 @@ def create_app(home, *, token: str, port: int):
             ],
         }
 
+    @app.get("/api/context")
+    async def context():
+        cwd = Path.cwd().resolve()
+        # 不用 HOME、根目录或凭证状态目录作为一键运行的隐式工作区。
+        safe = (cwd not in {Path("/"), Path.home().resolve(), home}
+                and home not in cwd.parents and cwd not in home.parents)
+        return {"cwd": str(cwd) if safe else None,
+                "default_models": DEFAULT_MODELS}
+
     @app.get("/api/accounts")
     async def accounts():
         jobs.reap_launchers()
         with connection(home) as store:
             rows = account_rows(store)
         for row in rows:
+            row["checks"] = monitor.public(row["name"])
             if row["name"] in jobs.login_requests:
                 row["login_launch"] = jobs.login_requests[row["name"]]
         return {"accounts": rows}
@@ -415,12 +642,13 @@ def create_app(home, *, token: str, port: int):
 
     @app.patch("/api/accounts/{name}")
     async def change(name: str, data: ChangeAccount):
-        if data.label is None and data.enabled is None:
-            raise SeatMuxError("invalid_arguments", "请提供友好名称或启用状态")
+        if data.label is None and data.enabled is None and data.max_parallel is None:
+            raise SeatMuxError("invalid_arguments", "请提供友好名称、启用状态或并发上限")
         with connection(home) as store:
             return {
                 "account": asdict(
-                    store.update_account(name, label=data.label, enabled=data.enabled)
+                    store.update_account(name, label=data.label, enabled=data.enabled,
+                                         max_parallel=data.max_parallel)
                 )
             }
 
@@ -432,13 +660,48 @@ def create_app(home, *, token: str, port: int):
             store.remove_account(name)
         return {"removed": name, "credentials_preserved": True}
 
-    @app.post("/api/accounts/{name}/login")
-    async def login(name: str, data: Input):
+    @app.post("/api/accounts/{name}/verify", status_code=202)
+    async def verify(name: str, data: Input):
         with connection(home) as store:
             account = store.account(name)
+            spec = get_agent(account.agent)
+            if not account.enabled:
+                raise SeatMuxError("account_disabled", "请先启用账号")
+
+        async def operation(store):
+            return {"verification": await verify_account(store, name, quota_pool=quota_pool)}
+
+        return {"job": jobs.start(
+            "verify", operation, dedupe=("verify", name), agent=spec.name, account=name,
+        )}
+
+    @app.get("/api/accounts/{name}/login")
+    async def active_login(name: str):
+        with connection(home) as store:
+            store.account(name)
+        return {"session": logins.active(name)}
+
+    @app.post("/api/accounts/{name}/login")
+    async def login(name: str, data: Login):
+        with connection(home) as store:
+            account = store.account(name)
+            existing = logins.active(name) if data.mode == "auto" else None
+            if existing is not None:
+                return {"session": existing}
             if store.inflight().get(name, 0):
                 raise SeatMuxError("account_busy", "账号正在使用，不能同时登录")
-        return await open_login(home, account, jobs)
+        spec = get_agent(account.agent)
+        if data.mode == "terminal" or spec.login_mode == "terminal":
+            return await open_login(home, account, jobs)
+        return {"session": logins.start(account)}
+
+    @app.get("/api/logins/{key}")
+    async def login_status(key: str):
+        return {"session": logins.get(key)}
+
+    @app.post("/api/logins/{key}/cancel")
+    async def cancel_login(key: str, data: Input):
+        return {"session": await logins.cancel(key)}
 
     @app.post("/api/quota/refresh", status_code=202)
     async def refresh(data: Refresh):
@@ -450,13 +713,35 @@ def create_app(home, *, token: str, port: int):
                 if store.account(data.account).agent != spec.name:
                     raise SeatMuxError("account_agent_mismatch", "账号不属于所选Agent")
 
-        async def operation(store):
-            snapshots = await refresh_quotas(
-                store, spec, data.group, {data.account} if data.account else None
-            )
-            return {"snapshots": [dict(asdict(q), available=q.available()) for q in snapshots]}
+        progress = {"total": 0, "completed": 0, "succeeded": 0, "failed": 0, "items": []}
 
-        return {"job": jobs.start("quota", operation, agent=spec.name, account=data.account)}
+        async def operation(store):
+            names = {data.account} if data.account else None
+            if data.only_stale:
+                now = time.time()
+                names = set()
+                for account in store.accounts(spec.name):
+                    if data.account and account.name != data.account:
+                        continue
+                    if not account.enabled:
+                        continue
+                    snapshot = store.quota(account.name, data.group)
+                    if snapshot is None or not snapshot.is_fresh(now):
+                        names.add(account.name)
+                # refresh_quotas 的空集合约定是全部；这里明确不拉取新鲜缓存。
+                if not names:
+                    return {"snapshots": []}
+            snapshots = await refresh_quotas(
+                store, spec, data.group, names,
+                pool=quota_pool, on_progress=progress.update,
+            )
+            return {"snapshots": [dict(asdict(q), available=q.available(), fresh=q.is_fresh())
+                                  for q in snapshots]}
+
+        return {"job": jobs.start(
+            "quota", operation, dedupe=(spec.name, data.group, data.account, data.only_stale),
+            agent=spec.name, account=data.account, group=data.group, progress=progress,
+        )}
 
     @app.post("/api/runs", status_code=202)
     async def run(data: Run):
@@ -465,10 +750,15 @@ def create_app(home, *, token: str, port: int):
             spec.name, data.prompt, data.model, data.account, data.cwd, data.timeout
         )
 
-        async def operation(store):
-            return (await run_request(store, request)).to_dict()
+        async def permission_handler(session_id, tool_call, options):
+            return await jobs.request_permission(row["id"], session_id, tool_call, options)
 
-        return {"job": jobs.start("run", operation, agent=spec.name, account=data.account)}
+        async def operation(store):
+            return (await run_request(store, request, quota_pool=quota_pool,
+                                      permission_handler=permission_handler)).to_dict()
+
+        row = jobs.start("run", operation, agent=spec.name, account=data.account, model=data.model)
+        return {"job": row}
 
     @app.get("/api/jobs")
     async def list_jobs():
@@ -478,17 +768,26 @@ def create_app(home, *, token: str, port: int):
                 {k: v for k, v in row.items() if k != "result"}
                 for row in reversed(list(jobs.rows.values()))
             ],
-            "completed_retention": 20,
+            "completed_retention": jobs.retention,
+            "limits": {"running": jobs.max_running, "queued": jobs.max_queued},
+            "counts": jobs.counts,
         }
 
     @app.get("/api/jobs/{key}")
     async def job(key: str):
         return {"job": jobs.get(key)}
 
+    @app.post("/api/jobs/{key}/permissions/{ident}")
+    async def permission(key: str, ident: str, data: PermissionDecision):
+        return {"job": jobs.resolve_permission(key, ident, data.option_id)}
+
     @app.post("/api/jobs/{key}/cancel")
     async def cancel(key: str, data: Input):
         return {"job": await jobs.cancel(key)}
 
+    from seatmux.gateway import mount_gateway
+
+    mount_gateway(app, home, jobs, quota_pool)
     app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="ui")
     return app
 
@@ -498,17 +797,16 @@ def serve(home, *, port=8765, open_browser=True):
 
     if not 0 <= port <= 65535:
         raise SeatMuxError("invalid_port", "端口必须为0–65535；0由系统选择空闲端口", 2)
-    token = secrets.token_urlsafe(32)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("127.0.0.1", port))
         sock.listen(128)
         port = sock.getsockname()[1]
-        app = create_app(home, token=token, port=port)
-        url = f"http://127.0.0.1:{port}/#token={token}"
+        app = create_app(home, port=port)
+        url = f"http://127.0.0.1:{port}/"
         print(f"SeatMux 本机管理界面：{url}", flush=True)
-        print("仅本机访问；官方认证在独立终端完成。Web结果仅在本次服务内存中保留。", flush=True)
+        print("本机免令牌；仅监听回环地址。官方认证与任务结果不会作为账号凭据导入。", flush=True)
         if open_browser:
             app.state.open_url = url
         config = uvicorn.Config(

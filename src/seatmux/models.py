@@ -30,6 +30,10 @@ class AgentSpec:
     model_flag: str | None = "--model"
     install_url: str = ""
     note: str = ""
+    login_hint: str = ""
+    login_url: str = ""
+    login_mode: str = "terminal"
+    auth_hosts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -44,6 +48,15 @@ class Account:
     # current 表示显式使用官方默认会话，而不是承诺独立账号。
     mode: str = "managed"
     label: str = ""
+
+
+def validate_parallel_limit(account: Account) -> None:
+    """0 明确表示 agy unlimited；其他厂商保留尚未验证的 profile 限制。"""
+    value = account.max_parallel
+    if type(value) is not int or value < 0:
+        raise SeatMuxError("invalid_parallel_limit", "max_parallel必须是非负整数，0表示unlimited")
+    if account.agent != "antigravity" and value != 1:
+        raise SeatMuxError("invalid_parallel_limit", "该厂商OAuth profile仍只支持一个原生进程")
 
 
 @dataclass(frozen=True)
@@ -70,18 +83,24 @@ class QuotaSnapshot:
     ttl: float = 120.0
     source: str = "official-cli"
     error: str | None = None
+    checked_at: float | None = None
+    check_error: str | None = None
 
-    def available(self, now: float | None = None) -> bool:
+    def is_fresh(self, now: float | None = None) -> bool:
         now = time.time() if now is None else now
+        if not (self.windows or self.error is not None):
+            return False
         return bool(
-            self.windows
-            and self.error is None
+            math.isfinite(now)
             and math.isfinite(self.observed_at)
             and math.isfinite(self.ttl)
             and self.ttl > 0
             and self.observed_at <= now < self.observed_at + self.ttl
             and all(w.resets_at is None or now < w.resets_at for w in self.windows)
         )
+
+    def available(self, now: float | None = None) -> bool:
+        return bool(self.windows and self.error is None and self.is_fresh(now))
 
     @property
     def headroom(self) -> float | None:
@@ -96,6 +115,7 @@ class RunRequest:
     account: str = "auto"
     cwd: str = field(default_factory=lambda: str(Path.cwd()))
     timeout: float = 300.0
+    allowed_tools: tuple[str, ...] = ()
     workspace_include: tuple[str, ...] = ()
     workspace_exclude: tuple[str, ...] = ()
 
@@ -113,6 +133,11 @@ class RunResult:
     error: dict[str, str] | None = None
     duration_seconds: float = 0.0
     schema_version: int = 1
+    protocol: str | None = None
+    stop_reason: str | None = None
+    auth_method: str | None = None
+    process_cleanup: str | None = None
+    model_config: dict[str, str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

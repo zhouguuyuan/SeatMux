@@ -16,7 +16,18 @@ from seatmux.models import Account, SeatMuxError
 
 _BWRAP = "bwrap"
 _NAMESPACE_BINARY = "/opt/seatmux/agy"
+_NAMESPACE_BRIDGE = "/opt/seatmux/bridge"
 _PATH_ENV_NAMES = {"LANG", "TZ", "TERM", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"}
+
+
+def launch_error(stderr: str) -> str | None:
+    """仅分类已知隔离启动失败，不将可能含认证地址的原始stderr公开。"""
+    value = stderr.lower()
+    if "bwrap" in value and any(text in value for text in (
+        "operation not permitted", "permission denied", "no permissions to create",
+    )):
+        return "isolation_permission_denied"
+    return None
 
 
 def available() -> bool:
@@ -95,8 +106,8 @@ def _protected(protected_paths: tuple[str | Path, ...]) -> list[Path]:
 
 
 def _validate_profile_shape(account: Account, state_home: str | Path) -> tuple[Path, Path]:
-    if account.agent != "antigravity" or account.mode != "managed":
-        raise _error("auth_isolation_unavailable", "agy隔离只支持managed antigravity账号")
+    if account.agent not in {"antigravity", "claude", "codex"} or account.mode != "managed":
+        raise _error("oauth_profile_required", "OAuth-only需要独立managed profile。")
     if not account.name or Path(account.name).name != account.name or account.name in {".", ".."}:
         raise _error("invalid_account_name", "账号名不能作为profile目录名")
 
@@ -320,6 +331,8 @@ def prepare_agy_launch(
     protected_paths: tuple[str | Path, ...] = (),
     workspace_include: tuple[str, ...] = (),
     workspace_exclude: tuple[str, ...] = (),
+    private_runtime: bool = False,
+    browser_bridge_dir: str | Path | None = None,
 ) -> tuple[list[str], dict[str, str], str]:
     """生成隔离argv/env及宿主启动cwd；namespace内工作目录由bwrap设置。"""
 
@@ -336,6 +349,17 @@ def prepare_agy_launch(
         raise _error("invalid_executable", f"官方agy二进制不可用：{exc}") from exc
     if not executable.is_file():
         raise _error("invalid_executable", "argv[0]不是官方agy文件")
+
+    bridge_dir: Path | None = None
+    if browser_bridge_dir is not None:
+        raw_bridge = _absolute(browser_bridge_dir, "browser_bridge_dir")
+        if _has_symlink_component(raw_bridge):
+            raise _error("unsafe_path", "browser_bridge_dir包含符号链接，拒绝路径逃逸")
+        bridge_dir = _canonical(raw_bridge, "browser_bridge_dir", strict=True)
+        if not bridge_dir.is_dir() or bridge_dir.stat().st_uid != os.getuid():
+            raise _error("unsafe_path", "browser_bridge_dir必须是当前用户拥有的目录")
+        if stat.S_IMODE(bridge_dir.stat().st_mode) != 0o700:
+            raise _error("unsafe_path", "browser_bridge_dir权限必须为0700")
 
     home = _passwd_home()
     namespace_workspace = None
@@ -359,9 +383,16 @@ def prepare_agy_launch(
         XDG_CACHE_HOME=str(home / ".cache"),
         XDG_RUNTIME_DIR=f"/run/user/{os.getuid()}",
         TMPDIR="/tmp",
-        BROWSER="/usr/bin/false",
-        PATH="/usr/local/bin:/usr/bin:/bin",
+        BROWSER=f"{_NAMESPACE_BRIDGE}/browser-helper" if bridge_dir is not None else "/usr/bin/false",
+        PATH=f"{_NAMESPACE_BRIDGE}:/usr/local/bin:/usr/bin:/bin"
+        if bridge_dir is not None
+        else "/usr/local/bin:/usr/bin:/bin",
     )
+
+    if bridge_dir is not None:
+        # agy 1.5先检查DISPLAY才调用xdg-open；此处只启用私有链接助手，
+        # 不挂载显示socket、不继承宿主DISPLAY，官方loopback回调仍由agy处理。
+        env["DISPLAY"] = ":seatmux-browser-bridge"
 
     command = [
         shutil.which(_BWRAP) or _BWRAP,
@@ -401,6 +432,24 @@ def prepare_agy_launch(
         str(profile),
         str(home),
     ]
+    if bridge_dir is not None:
+        command += ["--bind", str(bridge_dir), _NAMESPACE_BRIDGE]
+    if private_runtime:
+        # 会话状态随namespace销毁；认证原位挂载，可由官方CLI写回，不读取或复制token。
+        data = profile / ".gemini" / "antigravity-cli"
+        token = data / "antigravity-oauth-token"
+        if _has_symlink_component(token) or not token.is_file():
+            raise _error("auth_required", "并行任务需要所选账号已有官方认证存储；请先官方登录")
+        runtime = home / ".gemini" / "antigravity-cli"
+        command += ["--perms", "0700", "--tmpfs", str(runtime),
+                    "--bind", str(token), str(runtime / token.name)]
+        for name in ("bin", "builtin", "installation_id", "settings.json"):
+            resource = data / name
+            if resource.exists() or resource.is_symlink():
+                valid_kind = resource.is_dir() if name in {"bin", "builtin"} else resource.is_file()
+                if _has_symlink_component(resource) or not valid_kind:
+                    raise _error("unsafe_path", "官方静态资源须为所选profile内的真实文件或目录")
+                command += ["--ro-bind", str(resource), str(runtime / name)]
     if namespace_workspace is not None:
         command += _workspace_mounts(namespace_workspace, workspace_include, workspace_exclude)
         host_cwd = str(namespace_workspace)

@@ -1,31 +1,28 @@
-"""原生CLI适配：认证、网络请求和token刷新均由官方程序执行。"""
+"""原生CLI适配；仅可选额度直查读取凭据，登录/生成/token写回仍由官方执行。"""
 
 from __future__ import annotations
 
 import json
 import re
+import signal
 import time
-from datetime import datetime
-from typing import Any
 
-from seatmux.adapters.registry import resolve_executable, validate_account
+from seatmux.adapters.registry import validate_account
 from seatmux.models import (
     Account,
     AgentSpec,
     QuotaSnapshot,
-    QuotaWindow,
     RunRequest,
     RunResult,
     SeatMuxError,
 )
-from seatmux.runtime import build_environment, redact, run_process
+from seatmux.runtime import build_environment, official_command, redact, run_process
 
 
 def native_command(
     spec: AgentSpec, account: Account, request: RunRequest
 ) -> tuple[list[str], str | None]:
-    executable = resolve_executable(spec, account)
-    argv = [executable, *spec.run_args]
+    argv = official_command(spec, account, spec.run_args, cwd=request.cwd)
     stdin = request.prompt
     if request.model:
         if not spec.model_flag:
@@ -49,8 +46,35 @@ def native_command(
 
 def _failure(result: RunResult, code: str, message: str, status: str = "error") -> RunResult:
     result.status = status
+    result.response = redact(result.response)
     result.error = {"code": code, "message": redact(message)}
     return result
+
+
+def _error_detail(value) -> str:
+    """只提取官方错误字段，不将完整事件或工具输入当作诊断。"""
+    if isinstance(value, str):
+        return redact(value).strip()[-800:]
+    if isinstance(value, dict):
+        return _error_detail(value.get("message"))
+    if isinstance(value, list):
+        return "；".join(filter(None, (_error_detail(item) for item in value[-3:])))
+    return ""
+
+
+def _reported_failure(result: RunResult, message: str) -> RunResult:
+    if result.status == "cancelled" or result.native_exit_code == -signal.SIGINT:
+        return _failure(result, "cancelled", message, "cancelled")
+    if re.search(
+        r"authentication required|not logged in|please[^\n]*log.?in|unauthenticated",
+        message, re.I,
+    ):
+        return _failure(result, "auth_required", message)
+    if result.status == "permission_required" or re.search(
+        r"permission[^\n]*(?:denied|required)|approval[^\n]*required", message, re.I,
+    ):
+        return _failure(result, "permission_required", message, "permission_required")
+    return _failure(result, "native_error", message)
 
 
 def parse_native_output(agent: str, output: str, account: str, model: str | None) -> RunResult:
@@ -87,7 +111,8 @@ def parse_native_output(agent: str, output: str, account: str, model: str | None
                 completed = True
                 result.usage = event.get("usage")
             elif kind in ("turn.failed", "error"):
-                return _failure(result, "native_error", "Codex报告任务失败；请查看官方会话诊断")
+                detail = _error_detail(event.get("error")) or _error_detail(event.get("message"))
+                return _reported_failure(result, "Codex报告任务失败：" + (detail or "官方未提供错误说明"))
         if not completed:
             return _failure(
                 result, "incomplete_output", "没有收到Codex turn.completed，不判定任务完成"
@@ -108,8 +133,12 @@ def parse_native_output(agent: str, output: str, account: str, model: str | None
         return _failure(
             result, "permission_required", "官方CLI报告有工具权限未获批准", "permission_required"
         )
-    if envelope.get("is_error") or envelope.get("error"):
-        return _failure(result, "native_error", "官方CLI报告任务错误；没有自动重放")
+    subtype = envelope.get("subtype", "success")
+    if envelope.get("is_error") or envelope.get("error") or (agent == "claude" and subtype != "success"):
+        detail = (_error_detail(envelope.get("error"))
+                  or _error_detail(envelope.get("errors")) or _error_detail(response))
+        reason = "官方CLI报告任务错误" if subtype == "success" else f"官方CLI未成功完成（{_error_detail(subtype)}）"
+        return _reported_failure(result, reason + "：" + (detail or "官方未提供错误说明；没有自动重放"))
     status = envelope.get("status")
     if status in ("WAITING", "RUNNING"):
         return _failure(
@@ -118,7 +147,8 @@ def parse_native_output(agent: str, output: str, account: str, model: str | None
     if status in ("CANCELED", "INTERRUPTED"):
         return _failure(result, "cancelled", "官方任务已取消", "cancelled")
     if status is not None and status != "SUCCESS":
-        return _failure(result, "native_error", "官方任务未成功完成")
+        detail = _error_detail(envelope.get("errors")) or _error_detail(response)
+        return _reported_failure(result, "官方任务未成功完成：" + (detail or "官方未提供错误说明"))
     known_final = (
         bool(finals)
         or status == "SUCCESS"
@@ -131,8 +161,11 @@ def parse_native_output(agent: str, output: str, account: str, model: str | None
 
 
 async def execute_native(
-    spec: AgentSpec, account: Account, request: RunRequest, *, state_home=None, protected_paths=()
+    spec: AgentSpec, account: Account, request: RunRequest, *, state_home=None, protected_paths=(),
+    deadline=None,
 ) -> RunResult:
+    started = time.monotonic()
+    deadline = started + request.timeout if deadline is None else deadline
     isolated = spec.name == "antigravity" and account.mode == "managed"
     if (request.workspace_include or request.workspace_exclude) and not isolated:
         raise SeatMuxError(
@@ -153,7 +186,6 @@ async def execute_native(
             workspace_include=request.workspace_include,
             workspace_exclude=request.workspace_exclude,
         )
-    started = time.monotonic()
     process = await run_process(
         argv,
         cwd=cwd,
@@ -161,28 +193,33 @@ async def execute_native(
         input_text=stdin,
         timeout=request.timeout,
         umask=0o077 if isolated else -1,
+        deadline=deadline,
     )
-    result = RunResult(agent=spec.name, account=account.name, model=request.model)
-    result.native_exit_code = process.returncode
-    result.duration_seconds = time.monotonic() - started
-    if process.status != "completed":
-        return _failure(
-            result, process.status, f"官方CLI执行未完成：{process.status}", process.status
-        )
-    if process.returncode != 0:
-        code = "native_error"
-        if re.search(
-            r"authentication required|not logged in|please.*log.?in|unauthenticated",
-            process.stderr,
-            re.I,
-        ):
-            code = "auth_required"
-        return _failure(
-            result, code, f"官方CLI退出码{process.returncode}；{redact(process.stderr[-800:])}"
-        )
     parsed = parse_native_output(spec.name, process.stdout, account.name, request.model)
     parsed.native_exit_code = process.returncode
-    parsed.duration_seconds = result.duration_seconds
+    parsed.duration_seconds = time.monotonic() - started
+    if process.status != "completed":
+        reason = {"timeout": "官方CLI执行超过任务时限，已回收自有进程",
+                  "output_limit": "官方CLI输出超过安全上限，已停止执行并回收自有进程"}
+        return _failure(parsed, process.status, reason.get(process.status,
+                        f"官方CLI执行未完成：{process.status}"), process.status)
+    if process.returncode != 0:
+        details = []
+        if parsed.error and parsed.error["code"] not in {"invalid_output", "incomplete_output"}:
+            details.append(parsed.error["message"])
+        if process.stderr.strip():
+            details.append(_error_detail(process.stderr))
+        elif parsed.error and parsed.error["code"] == "invalid_output" and process.stdout.strip():
+            details.append(_error_detail(process.stdout))
+        if process.returncode is not None and process.returncode < 0:
+            try:
+                stopped = f"官方CLI被信号 {signal.Signals(-process.returncode).name} 终止"
+            except ValueError:
+                stopped = f"官方CLI被信号 {-process.returncode} 终止"
+        else:
+            stopped = f"官方CLI执行失败（退出码 {process.returncode}）"
+        return _reported_failure(parsed, stopped + "：" +
+                                 ("；".join(details) or "未提供错误输出；请检查官方CLI日志和版本"))
     if re.search(
         r"permission[^\n]*(?:denied|required)|approval[^\n]*required", process.stderr, re.I
     ):
@@ -192,38 +229,16 @@ async def execute_native(
     return parsed
 
 
-def _reset_time(value: Any) -> float | None:
-    if value is None:
-        return None
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
-    if isinstance(value, str):
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-    raise ValueError("未知reset_time结构")
-
-
 def parse_quota(payload: str, account: str, group: str, ttl: float = 120) -> QuotaSnapshot:
     """仅接受可验证的官方usage命令封装，不接受模型生成的余额文本。"""
+    from seatmux.adapters.agy_quota import parse_groups
+
     try:
         data = json.loads(payload)
         command = data["command"]
         if data.get("status") != "SUCCESS" or command.get("name") != "usage":
             raise ValueError("不是官方usage结果")
-        groups = command["data"]["groups"]
-        if isinstance(groups, list):
-            # agy 1.5.20实测：显示分组中包含带稳定id的buckets。
-            buckets = []
-            for entry in groups:
-                buckets.extend(entry["buckets"] if "buckets" in entry else [entry])
-            groups = {bucket["id"]: bucket for bucket in buckets}
-        windows = []
-        for suffix in ("5h", "weekly"):
-            item = groups[f"{group}-{suffix}"]
-            remaining = 0.0 if item.get("disabled") else item["remaining_fraction"]
-            if isinstance(remaining, bool) or not isinstance(remaining, (int, float)):
-                raise ValueError("额度必须是数值fraction")
-            windows.append(QuotaWindow(suffix, remaining, _reset_time(item.get("reset_time"))))
-        return QuotaSnapshot(account, group, tuple(windows), ttl=ttl)
+        return parse_groups(command["data"]["groups"], account, group, ttl)
     except (ValueError, KeyError, TypeError, AttributeError):
         return QuotaSnapshot(account, group, ttl=ttl, error="quota_unavailable")
 
@@ -237,13 +252,27 @@ async def query_quota(
     *,
     state_home=None,
     protected_paths=(),
+    on_snapshot=None,
 ):
     validate_account(spec, account, state_home=state_home, protected_paths=protected_paths)
     if not spec.quota_supported:
         return QuotaSnapshot(account.name, group, error="quota_query_unsupported")
-    executable = resolve_executable(spec, account)
-    argv = [executable, "--output-format", "json", "-p", "/usage"]
     env = build_environment(spec, account)
+    if spec.name == "antigravity":
+        from seatmux.adapters.agy_quota import query
+        from seatmux.runtime import validate_oauth_config
+        from seatmux.settings import read_settings
+
+        validate_oauth_config(spec, account)
+        if read_settings(state_home)["quota_transport"] == "auto":
+            results = await query(account, env=env, timeout=timeout)
+            if results is not None:
+                if on_snapshot is not None:
+                    for result in results.values():
+                        on_snapshot(result)
+                return results.get(group) or QuotaSnapshot(account.name, group,
+                                                           error="quota_group_unavailable")
+    argv = official_command(spec, account, ("--output-format", "json", "-p", "/usage"))
     isolated = spec.name == "antigravity" and account.mode == "managed"
     if isolated:
         from seatmux.adapters.agy_isolation import prepare_agy_launch
@@ -253,7 +282,10 @@ async def query_quota(
             argv,
             state_home=state_home,
             protected_paths=protected_paths,
+            private_runtime=True,
         )
+        # 查询不承担二进制升级；私有tmpfs不会保留updater的15分钟防抖标记。
+        env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
     process = await run_process(
         argv,
         cwd=cwd,
@@ -267,7 +299,18 @@ async def query_quota(
             if re.search(
                 r"authentication required|not logged in|unauthenticated", process.stderr, re.I
             )
-            else "quota_probe_failed"
+            else process.status if process.status != "completed" else "quota_probe_failed"
         )
-        return QuotaSnapshot(account.name, group, error=code)
-    return parse_quota(process.stdout, account.name, group)
+        if isolated:
+            from seatmux.adapters.agy_isolation import launch_error
+            code = launch_error(process.stderr) or code
+        result = QuotaSnapshot(account.name, group, error=code)
+        if on_snapshot is not None:
+            for item in ("gemini", "3p"):
+                on_snapshot(QuotaSnapshot(account.name, item, error=code))
+        return result
+    results = {item: parse_quota(process.stdout, account.name, item) for item in ("gemini", "3p")}
+    if on_snapshot is not None:
+        for result in results.values():
+            on_snapshot(result)
+    return results.get(group) or parse_quota(process.stdout, account.name, group)

@@ -5,20 +5,20 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from seatmux.adapters.registry import AGENTS
 from seatmux.models import Account
 from seatmux.store import Store
 from seatmux.web import create_app
 
-TOKEN = "synthetic-local-test-token"
-
 
 @pytest.fixture
-def web(tmp_path):
+def web(tmp_path, monkeypatch):
+    import seatmux.adapters.agy_isolation as isolation
+    monkeypatch.setattr(isolation, 'available', lambda: True)
+    monkeypatch.setattr(isolation, 'prepare_agy_launch', lambda a, argv, **kw: (argv, {}, str(tmp_path)))
     home = tmp_path / "state"
-    app = create_app(home, token=TOKEN, port=8765)
-    with TestClient(
-        app, base_url="http://127.0.0.1:8765", headers={"X-SeatMux-Token": TOKEN}
-    ) as client:
+    app = create_app(home, port=8765)
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         yield client, home, app
 
 
@@ -26,21 +26,35 @@ def wait_job(client, key):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         result = client.get(f"/api/jobs/{key}").json()["job"]
-        if result["status"] != "running":
+        if result["status"] not in {"running", "queued"}:
             return result
         time.sleep(0.02)
     raise AssertionError("本地fake任务未在5秒内完成")
 
 
-def test_api_is_authenticated_and_origin_host_checked(web):
+def test_api_needs_no_token_but_origin_host_and_browser_boundary_are_checked(web):
     client, _, _ = web
-    assert client.get("/api/accounts", headers={"X-SeatMux-Token": "wrong"}).status_code == 401
+    assert client.get("/api/accounts").status_code == 200
+    assert client.get("/api/accounts", headers={"X-SeatMux-Token": "obsolete"}).status_code == 200
     assert client.get("/api/accounts", headers={"Host": "attacker.invalid:8765"}).status_code == 403
     assert (
         client.get("/api/accounts", headers={"Origin": "https://attacker.invalid"}).status_code
         == 403
     )
-    assert client.get("/api/accounts", headers={"X-SeatMux-Token": ""}).status_code == 401
+    for site in ("cross-site", "same-site"):
+        assert client.post(
+            "/api/accounts", json={"agent": "codex"}, headers={"Sec-Fetch-Site": site}
+        ).status_code == 403
+    assert client.get(
+        "/api/accounts", headers={"Origin": "http://127.0.0.1:8765", "Sec-Fetch-Site": "same-origin"}
+    ).status_code == 200
+    assert client.get(
+        "/api/accounts", headers={"Host": "localhost:8765", "Origin": "http://localhost:8765"}
+    ).status_code == 200
+    assert client.get(
+        "/api/accounts", headers={"Host": "localhost:8765", "Origin": "http://127.0.0.1:8765"}
+    ).status_code == 403
+    assert client.get("/api/health").json()["app"] == "seatmux"
     response = client.get("/api/accounts")
     assert response.status_code == 200 and response.json() == {"accounts": []}
     assert response.headers["cache-control"] == "no-store"
@@ -103,27 +117,33 @@ def test_unsupported_isolation_never_becomes_current_silently(web):
     client, _, _ = web
     response = client.post("/api/accounts", json={"agent": "gemini", "label": "独立"})
     assert response.status_code == 400
-    assert response.json()["error"]["code"] == "auth_isolation_unavailable"
+    assert response.json()["error"]["code"] == "unknown_agent"
     assert client.get("/api/accounts").json()["accounts"] == []
     assert (
-        client.post("/api/accounts", json={"agent": "gemini", "mode": "current"}).status_code == 201
+        client.post("/api/accounts", json={"agent": "gemini", "mode": "current"}).status_code == 400
     )
     assert (
-        client.post("/api/accounts", json={"agent": "gemini", "mode": "current"}).status_code == 409
+        client.post("/api/accounts", json={"agent": "cc", "mode": "current"}).status_code == 400
+    )
+    assert (
+        client.post("/api/accounts", json={"agent": "cc", "mode": "managed"}).status_code == 201
     )
 
 
 def test_static_serving_does_not_expose_state(web):
     client, _, _ = web
     html = client.get("/")
-    assert html.status_code == 200 and "添加账号" in html.text
+    assert html.status_code == 200 and "连接账号" in html.text
     assert client.get("/app.js").status_code == 200
     assert client.get("/style.css").status_code == 200
     assert client.get("/state.sqlite3").status_code == 404
     assert client.get("/..%2Fstate.sqlite3").status_code == 404
 
 
-def test_login_opens_only_fixed_official_cli_argv_and_never_marks_authenticated(web, monkeypatch):
+@pytest.mark.parametrize("agent", [name for name in AGENTS if name != "antigravity"])
+def test_login_opens_only_fixed_official_cli_argv_and_never_marks_authenticated(
+    web, monkeypatch, agent
+):
     client, _, app = web
     import seatmux.web as module
 
@@ -140,14 +160,23 @@ def test_login_opens_only_fixed_official_cli_argv_and_never_marks_authenticated(
             return 0
 
     monkeypatch.setattr(module.subprocess, "Popen", Process)
-    account = client.post("/api/accounts", json={"agent": "codex", "label": "不进入shell"}).json()[
-        "account"
-    ]
+    spec = AGENTS[agent]
+    account = client.post(
+        "/api/accounts",
+        json={
+            "agent": agent,
+            "mode": "managed" if spec.profile_supported else "current",
+            "label": "不进入shell",
+        },
+    ).json()["account"]
     endpoint = f"/api/accounts/{account['name']}/login"
-    assert client.post(endpoint, json={"oauth_code": "not-accepted"}).status_code == 422
+    for field in ("oauth_code", "password", "token", "api_key"):
+        assert client.post(endpoint, json={field: "not-accepted"}).status_code == 422
     assert seen == []
-    response = client.post(endpoint, json={}).json()
+    response = client.post(endpoint, json={"mode": "terminal"}).json()
     assert response["status"] == "terminal_requested"
+    assert response["login_hint"] == spec.login_hint and response["login_hint"]
+    assert response["login_url"] == spec.login_url and response["login_url"].startswith("https://")
     assert seen[0][0][-3:] == ["accounts", "login", account["name"]]
     assert seen[0][1].get("shell", False) is False
     assert "认证已成功" in response["message"]  # 消息必须明确“不表示认证已成功”。
@@ -156,13 +185,49 @@ def test_login_opens_only_fixed_official_cli_argv_and_never_marks_authenticated(
     assert not app.state.jobs.rows
 
 
+@pytest.mark.parametrize("agent", [name for name in AGENTS if name != "antigravity"])
+def test_login_without_desktop_returns_same_command_and_provider_steps(web, monkeypatch, agent):
+    import shlex
+
+    import seatmux.web as module
+
+    client, home, _ = web
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setattr(module, "resolve_executable", lambda *a: "/usr/bin/true")
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("无桌面环境不能启动登录进程或浏览器")
+
+    monkeypatch.setattr(module.subprocess, "Popen", forbidden)
+    account = client.post("/api/accounts", json={"agent": agent, "mode": "managed"}).json()[
+        "account"
+    ]
+    response = client.post(f"/api/accounts/{account['name']}/login", json={"mode": "terminal"})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "terminal_unavailable"
+    assert result["login_hint"] == AGENTS[agent].login_hint
+    assert result["login_url"] == AGENTS[agent].login_url
+    assert shlex.split(result["command"]) == module.login_command(
+        home, Account(account["name"], agent, profile=account['profile'])
+    )
+    assert "不表示认证已成功" in result["message"]
+
+
 def test_quota_run_and_full_result_use_shared_operations(web, fake_agent, tmp_path):
     client, home, _ = web
+    # 本用例验证自建CLI与共享操作层，不伪造官方HTTP凭据。
+    assert client.patch('/api/settings', json={'quota_transport': 'cli'}).status_code == 200
     store = Store(home)
-    store.add_account(Account("fixture", "antigravity", executable=fake_agent, mode="current"))
+    from seatmux.adapters.agy_isolation import validate_profile
+    from seatmux.operations import register_account
+    for agent, name in (('agy', 'quota'), ('cc', 'fixture')):
+        account = register_account(store, agent, name=name, executable=fake_agent)
+        validate_profile(account, home, create=True)
     store.close()
     response = client.post(
-        "/api/quota/refresh", json={"agent": "agy", "account": "fixture", "group": "gemini"}
+        "/api/quota/refresh", json={"agent": "agy", "account": "quota", "group": "gemini"}
     )
     assert response.status_code == 202, response.text
     job = wait_job(client, response.json()["job"]["id"])
@@ -170,7 +235,7 @@ def test_quota_run_and_full_result_use_shared_operations(web, fake_agent, tmp_pa
     response = client.post(
         "/api/runs",
         json={
-            "agent": "agy",
+            "agent": "cc",
             "account": "fixture",
             "prompt": "synthetic result",
             "cwd": str(tmp_path),
@@ -200,16 +265,22 @@ class StoreContext:
 @pytest.mark.parametrize("kind", ["run", "quota"])
 def test_cancel_and_server_shutdown_release_leases(web, tmp_path, kind):
     client, home, _ = web
+    if kind == 'quota':
+        assert client.patch('/api/settings', json={'quota_transport': 'cli'}).status_code == 200
     binary = tmp_path / "slow-fake"
     marker = tmp_path / "started"
     binary.write_text(
         f"#!/usr/bin/python3\nimport time\nfrom pathlib import Path\nPath({str(marker)!r}).touch()\ntime.sleep(30)\n"
     )
     binary.chmod(0o700)
+    agent = 'claude' if kind == 'run' else 'antigravity'
     with StoreContext(home) as store:
-        store.add_account(Account("slow", "antigravity", executable=str(binary), mode="current"))
+        from seatmux.adapters.agy_isolation import validate_profile
+        from seatmux.operations import register_account
+        account = register_account(store, agent, name='slow', executable=str(binary))
+        validate_profile(account, home, create=True)
     endpoint = "/api/runs" if kind == "run" else "/api/quota/refresh"
-    payload = {"agent": "agy", "account": "slow"}
+    payload = {"agent": agent, "account": "slow"}
     payload.update(
         {"prompt": "synthetic", "cwd": str(tmp_path), "timeout": 10.0}
         if kind == "run"
@@ -238,3 +309,70 @@ def test_cancel_and_server_shutdown_release_leases(web, tmp_path, kind):
     client.__exit__(None, None, None)
     with StoreContext(home) as store:
         assert not store.inflight()
+
+
+def test_auto_quota_refresh_only_stale_and_manual_forces_refresh(web, monkeypatch):
+    from seatmux import operations
+    from seatmux.models import QuotaSnapshot, QuotaWindow
+
+    client, home, _ = web
+    accounts = [client.post("/api/accounts", json={"agent": "agy", "label": label}).json()["account"]
+                for label in ("零余额", "近期失败", "过期", "未查询", "停用")]
+    names = [row["name"] for row in accounts]
+    with StoreContext(home) as store:
+        store.save_quota(QuotaSnapshot(names[0], "gemini", (QuotaWindow("weekly", 0),)))
+        store.save_quota(QuotaSnapshot(names[1], "gemini", error="auth_required"))
+        store.save_quota(QuotaSnapshot(names[2], "gemini", observed_at=time.time() - 121,
+                                      error="quota_unavailable"))
+        store.set_enabled(names[4], False)
+    called = []
+
+    async def query(spec, account, group, cwd, **kwargs):
+        called.append(account.name)
+        return QuotaSnapshot(account.name, group, (QuotaWindow("weekly", 0.75),))
+
+    monkeypatch.setattr(operations, "query_quota", query)
+    payload = {"agent": "agy", "group": "gemini", "only_stale": True}
+    response = client.post("/api/quota/refresh", json=payload)
+    job = wait_job(client, response.json()["job"]["id"])
+    assert job["status"] == "success"
+    assert set(called) == {names[2], names[3]}
+    assert all(row["fresh"] for row in job["result"]["snapshots"])
+    # 全部新鲜时，空集合不能被解释为“刷新全部”。
+    again = client.post("/api/quota/refresh", json=payload)
+    assert wait_job(client, again.json()["job"]["id"])["result"]["snapshots"] == []
+    assert len(called) == 2
+    manual = client.post("/api/quota/refresh", json={"agent": "agy", "group": "gemini"})
+    assert wait_job(client, manual.json()["job"]["id"])["status"] == "success"
+    assert set(called[2:]) == set(names[:4])
+    with StoreContext(home) as store:
+        assert not store.inflight()
+
+
+def test_accounts_expose_unknown_and_error_cache_freshness_truthfully(web):
+    from seatmux.models import QuotaSnapshot
+
+    client, home, _ = web
+    account = client.post("/api/accounts", json={"agent": "agy"}).json()["account"]
+    quota = client.get("/api/accounts").json()["accounts"][0]["quotas"][0]
+    assert quota["error"] == "not_measured" and quota["fresh"] is False
+    assert quota["available"] is False and quota["observed_at"] == 0
+    with StoreContext(home) as store:
+        store.save_quota(QuotaSnapshot(account["name"], "gemini", error="auth_required"))
+    quota = client.get("/api/accounts").json()["accounts"][0]["quotas"][0]
+    assert quota["fresh"] is True and quota["available"] is False
+
+
+def test_context_offers_safe_default_workspace_and_no_credentials(web, tmp_path, monkeypatch):
+    from pathlib import Path
+
+    client, home, _ = web
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    context = client.get("/api/context").json()
+    assert context == {"cwd": str(workspace),
+                       "default_models": {"antigravity": "gemini-4-hydrogen-medium"}}
+    for unsafe in (Path("/"), Path.home(), home, home.parent):
+        monkeypatch.chdir(unsafe)
+        assert client.get("/api/context").json()["cwd"] is None

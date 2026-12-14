@@ -158,6 +158,38 @@ def test_real_bwrap_projects_are_writable_and_secrets_hidden(
         from seatmux.store import Store
 
         (project / "normal.txt").write_text("before")
+        # 新执行链使用OAuth ACP；沿用真实bwrap文件断言，协议和凭据均为本地替身。
+        import textwrap
+
+        body = fake.read_text().split("\n", 1)[1].replace(
+            "print(json.dumps({'status': 'SUCCESS', 'response': os.getcwd()}))",
+            "return os.getcwd()",
+        )
+        fake.write_text(
+            "#!/usr/bin/python3\nimport json, sys\n"
+            "def inspect_workspace():\n" + textwrap.indent(body, "    ") +
+            "\ndef reply(i, value):\n"
+            "    print(json.dumps({'jsonrpc':'2.0','id':i,'result':value}), flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    r=json.loads(line); method=r.get('method'); i=r.get('id')\n"
+            "    if method=='initialize':\n"
+            "        reply(i, {'protocolVersion':1,'agentCapabilities':{},"
+            "'authMethods':[{'id':'oauth-personal','name':'Personal OAuth'}]})\n"
+            "    elif method=='authenticate':\n"
+            "        assert r['params']['methodId']=='oauth-personal'; reply(i,{})\n"
+            "    elif method=='session/new':\n"
+            "        reply(i, {'sessionId':'workspace-fixture'})\n"
+            "    elif method=='session/prompt':\n"
+            "        text=inspect_workspace()\n"
+            "        print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':"
+            "{'sessionId':'workspace-fixture','update':{'sessionUpdate':'agent_message_chunk',"
+            "'content':{'type':'text','text':text}}}}), flush=True)\n"
+            "        reply(i, {'stopReason':'end_turn'})\n"
+        )
+        auth = profile / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+        auth.parent.mkdir(parents=True)
+        auth.write_text("synthetic-only")
+        auth.chmod(0o600)
         store = Store(state)
         try:
             store.add_account(replace(account, executable=str(fake)))
@@ -214,7 +246,7 @@ async def test_nonisolated_backend_rejects_options_before_start(agent, tmp_path)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("agent", ["codex", "copilot"])
+@pytest.mark.parametrize("agent", ["codex", "claude"])
 async def test_common_request_rejects_unsupported_options_before_account_selection(agent):
     from seatmux.operations import run_request
 
@@ -222,3 +254,36 @@ async def test_common_request_rejects_unsupported_options_before_account_selecti
     with pytest.raises(SeatMuxError) as error:
         await run_request(None, request)
     assert error.value.code == "workspace_options_unsupported"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("probe", [False, True])
+async def test_acp_preserves_workspace_mount_controls(tmp_path, monkeypatch, probe):
+    from seatmux import runtime
+    from seatmux.adapters import acp, agy_isolation, registry
+
+    class StopBeforeSpawn(Exception):
+        pass
+
+    captured = {}
+
+    def prepare(account, argv, **kwargs):
+        captured.update(kwargs)
+        raise StopBeforeSpawn
+
+    monkeypatch.setattr(registry, "validate_account", lambda *a, **kw: None)
+    monkeypatch.setattr(runtime, "validate_oauth_config", lambda *a, **kw: None)
+    monkeypatch.setattr(agy_isolation, "prepare_agy_launch", prepare)
+    request = RunRequest(
+        "antigravity", "REPORT", cwd=str(tmp_path),
+        workspace_include=("demo",), workspace_exclude=("demo/private",),
+    )
+    with pytest.raises(StopBeforeSpawn):
+        await acp.execute_acp(
+            ["synthetic-agy"], request, Account("one", "antigravity", mode="managed"),
+            {}, state_home=tmp_path / "state", probe=probe,
+        )
+    assert captured["workspace"] == (None if probe else str(tmp_path))
+    assert captured["workspace_include"] == (() if probe else ("demo",))
+    assert captured["workspace_exclude"] == (() if probe else ("demo/private",))
+    assert captured["private_runtime"] is True
