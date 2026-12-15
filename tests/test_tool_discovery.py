@@ -114,6 +114,17 @@ async def test_large_catalog_single_lookup_returns_only_selected_compact_schema(
 
 
 @pytest.mark.asyncio
+async def test_catalog_selection_keeps_declaration_order_and_original_names():
+    tools = copy.deepcopy(TOOLS)
+    relay = ToolRelay(tools, lambda event: pytest.fail("查询不得执行工具"))
+    tools[0]["name"] = "renamed"
+    result = await relay.call(CATALOG_TOOL, {"names": ["Bash", "Read", "Bash"]})
+    assert json.loads(result["content"][0]["text"])["tools"] == TOOLS
+    with pytest.raises(ValueError, match="未知工具"):
+        await relay.call(DISPATCH_TOOL, {"name": "renamed", "arguments": {}})
+
+
+@pytest.mark.asyncio
 async def test_dispatch_preserves_original_tool_identity_and_waits_for_caller():
     events = asyncio.Queue()
     relay = ToolRelay(TOOLS, events.put_nowait)

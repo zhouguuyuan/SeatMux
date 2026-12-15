@@ -44,9 +44,10 @@ class ToolRelay:
                 or not isinstance(tool.get("description", ""), str)
                 or not isinstance(tool.get("input_schema", {}), dict) for tool in tools)):
             raise ValueError("工具目录须为列表，名称须为非空字符串，描述须为字符串，input_schema须为对象")
-        if len({tool["name"] for tool in tools}) != len(tools):
+        self._positions = {tool["name"]: i for i, tool in enumerate(tools)}
+        if len(self._positions) != len(tools):
             raise ValueError("工具名称须唯一")
-        self.tools = {f"t{i}": tool for i, tool in enumerate(tools)}
+        self.tools = {f"t{i}": tool.copy() for i, tool in enumerate(tools)}
         self.emit = emit
         self.pending = {}
         self.token = secrets.token_urlsafe(32)
@@ -86,7 +87,7 @@ class ToolRelay:
                  for key, value in self.tools.items()]
         if not tools:
             return tools
-        names = [tool["name"] for tool in self.tools.values()]
+        names = list(self._positions)
         catalog = ", ".join(f"{key}={tool['name']}" for key, tool in self.tools.items())
         tools.extend([
             {"name": CATALOG_TOOL, "description":
@@ -111,19 +112,21 @@ class ToolRelay:
             raise ValueError("未知工具或非法参数")
         if name == CATALOG_TOOL:
             names = arguments.get("names", [])
-            known = {tool["name"] for tool in self.tools.values()}
             if (set(arguments) - {"names"} or not isinstance(names, list)
-                    or any(not isinstance(value, str) or value not in known for value in names)):
+                    or any(not isinstance(value, str) or value not in self._positions for value in names)):
                 raise ValueError("未知工具或非法参数")
+            # 按声明顺序去重；单项查询无需扫描整个目录。
+            selected = (self.tools[f"t{i}"] for i in sorted({self._positions[n] for n in names})) if names else self.tools.values()
             tools = [{"name": tool["name"], "description": tool.get("description", ""),
                       **({"input_schema": tool.get("input_schema", {"type": "object"})} if names else {})}
-                     for tool in self.tools.values() if not names or tool["name"] in names]
+                     for tool in selected]
             return {"content": [{"type": "text", "text": json.dumps({"tools": tools}, ensure_ascii=False, separators=(",", ":"))}]}
         if name == DISPATCH_TOOL:
             if set(arguments) != {"name", "arguments"} or not isinstance(arguments["name"], str):
                 raise ValueError("未知工具或非法参数")
-            name = next((key for key, tool in self.tools.items()
-                         if tool["name"] == arguments["name"]), None)
+            if arguments["name"] not in self._positions:
+                raise ValueError("未知工具或非法参数")
+            name = f"t{self._positions[arguments['name']]}"
             arguments = arguments["arguments"]
         if name not in self.tools or not isinstance(arguments, dict):
             raise ValueError("未知工具或非法参数")
@@ -152,11 +155,10 @@ class ToolRelay:
             if isinstance(block, dict) and block.get("type") == "tool_reference":
                 # Anthropic 会自动展开引用，MCP 不会；只从启动时声明的目录取 schema。
                 name = block.get("tool_name")
-                match = next(((key, tool) for key, tool in self.tools.items()
-                              if isinstance(name, str) and tool["name"] == name), None)
-                if match is None:
+                if not isinstance(name, str) or name not in self._positions:
                     raise ValueError("工具引用未在本次请求中声明或缺少有效 tool_name")
-                key, tool = match
+                key = f"t{self._positions[name]}"
+                tool = self.tools[key]
                 definition = {"name": tool["name"], "description": tool.get("description", ""),
                               "input_schema": tool.get("input_schema", {"type": "object"}),
                               "mcp_tool": key, "dispatch_tool": DISPATCH_TOOL}
