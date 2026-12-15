@@ -1,6 +1,6 @@
 <div align="center">
 
-# SeatMux
+# ![SeatMux](docs/images/wordmark.svg)
 
 **One local desk for your agent accounts and tasks.**
 
@@ -26,6 +26,8 @@ SeatMux gives Linux developers a local workspace for connecting independent offi
 
 ## See the workbench
 
+Choose a status in **Session runs** to filter the records. Select it again to see every retained run. Account checks and quota refreshes are excluded.
+
 ![SeatMux workbench with an inline task response](docs/images/ux-workbench-dark.png)
 
 *Screenshots use synthetic demonstration data. They show the interface, not real account quotas or vendor acceptance results.*
@@ -36,6 +38,20 @@ SeatMux gives Linux developers a local workspace for connecting independent offi
 ![Light workbench](docs/images/ux-workbench-light.png)
 ![Account connection](docs/images/ux-connected.png)
 ![Mobile workbench](docs/images/ux-mobile.png)
+
+</details>
+
+<details>
+<summary>Terminal lettering</summary>
+
+Run `seatmux --help` in a wide UTF-8 terminal to see the wordmark. Redirected help stays plain.
+
+```text
+▄▀▀▀▀ █▀▀▀▀ ▄▀▀▀▄ ▀▀█▀▀ █▄ ▄█ █   █ █   █
+▀▄▄▄  █▄▄▄  █▄▄▄█   █   █ █ █ █   █  ▀▄▀
+    █ █     █   █   █   █   █ █   █ ▄▀ ▀▄
+▀▀▀▀  ▀▀▀▀▀ ▀   ▀   ▀   ▀   ▀  ▀▀▀  ▀   ▀
+```
 
 </details>
 

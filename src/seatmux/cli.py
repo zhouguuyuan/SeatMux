@@ -350,12 +350,37 @@ def _login(store, account):
                 store.release(lease)
 
 
+_WORDMARK = """▄▀▀▀▀ █▀▀▀▀ ▄▀▀▀▄ ▀▀█▀▀ █▄ ▄█ █   █ █   █
+▀▄▄▄  █▄▄▄  █▄▄▄█   █   █ █ █ █   █  ▀▄▀
+    █ █     █   █   █   █   █ █   █ ▄▀ ▀▄
+▀▀▀▀  ▀▀▀▀▀ ▀   ▀   ▀   ▀   ▀  ▀▀▀  ▀   ▀"""
+
+
+def _show_wordmark():
+    """Decorate interactive help only. Pipes and narrow terminals keep plain help."""
+    import shutil
+
+    if not sys.stdout.isatty() or shutil.get_terminal_size().columns < 42:
+        return
+    try:
+        _WORDMARK.encode(sys.stdout.encoding or "ascii")
+    except UnicodeEncodeError:
+        return
+    term = os.environ.get("TERM", "")
+    if "NO_COLOR" not in os.environ and "256color" in term:
+        print("\033[38;5;79m" + _WORDMARK + "\033[0m\n")
+    else:
+        print(_WORDMARK + "\n")
+
+
 def main(argv=None):
     store = None
     try:
         from seatmux import service
 
         arguments = list(sys.argv[1:] if argv is None else argv)
+        if arguments in (["--help"], ["-h"]):
+            _show_wordmark()
         root = parser()
         args = root.parse_args(arguments or ["start"])
         if args.command == "schema":

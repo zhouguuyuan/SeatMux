@@ -364,6 +364,15 @@ for line in sys.stdin:
             latest = page.locator('#job-list .job-card').first
             await expect(latest.locator('.job-result')).to_have_text('Completed', timeout=10000)
             await expect(page.locator('#run-result-body')).to_have_text('Browser fixture: ' + prompt)
+            chart = page.locator('#session-chart')
+            await expect(chart.locator('button[data-state="success"] b')).to_have_text('1')
+            failed = chart.locator('button[data-state="error"]')
+            await failed.click()
+            await expect(page.locator('#job-filter')).to_have_value('error')
+            await expect(page.locator('#job-list .job-card')).to_have_count(0)
+            await failed.click()
+            await expect(page.locator('#job-filter')).to_have_value('all')
+            await expect(page.locator('#job-list .job-card')).to_have_count(1)
             assert await page.locator('#run-result-body img').count() == 0
             assert await page.evaluate('window.__reply_xss === undefined')
             await page.screenshot(path=str(tmp_path / 'reply-synthetic.png'), full_page=True)

@@ -202,6 +202,31 @@
     els.runAgent.replaceChildren(); state.agents.forEach((agent) => { const option = document.createElement('option'); option.value = agent.name; text(option, titleForAgent(agent.name)); option.disabled = agent.profile_isolation === 'unavailable'; els.runAgent.append(option); }); if ([...els.runAgent.options].some((option) => option.value === currentAgent)) els.runAgent.value = currentAgent;
     const agent = els.runAgent.value; els.runAccount.replaceChildren(); const auto = document.createElement('option'); auto.value = 'auto'; text(auto, 'Select account automatically'); els.runAccount.append(auto); state.accounts.filter((account) => account.agent === agent).forEach((account) => { const option = document.createElement('option'); option.value = account.name; text(option, `${account.label || account.name}${account.enabled ? '' : ' · Disabled'}`); option.disabled = !account.enabled || account.oauth_supported === false; els.runAccount.append(option); }); if ([...els.runAccount.options].some((option) => option.value === currentAccount && !option.disabled)) els.runAccount.value = currentAccount; else if (currentAccount === 'auto') els.runAccount.value = 'auto';
   }
+  // Counts only include retained run records. Login, verification and quota jobs
+  // never contribute to a request outcome or to the active-run filter.
+  function runGroup(job) {
+    if (isActive(job)) return 'active';
+    return ['success', 'error', 'cancelled'].includes(job.status) ? job.status : 'other';
+  }
+
+  function renderDistribution(runs) {
+    const chart = $('session-chart');
+    chart.hidden = !runs.length;
+    const counts = { success: 0, active: 0, error: 0, cancelled: 0, other: 0 };
+    for (const job of runs) counts[runGroup(job)]++;
+    for (const segment of chart.querySelectorAll('.run-distribution i')) {
+      const count = counts[segment.dataset.state];
+      segment.hidden = !count;
+      segment.style.flexGrow = count;
+    }
+    for (const item of chart.querySelectorAll('.run-legend [data-state]')) {
+      const group = item.dataset.state;
+      text(item.querySelector('b'), counts[group]);
+      if (group === 'other') item.hidden = !counts.other;
+      else item.setAttribute('aria-pressed', String(state.jobFilter === group));
+    }
+  }
+
   function renderJobs() {
     const visibleJobs = state.jobs.filter((job) => job.kind === 'run');
     const active = visibleJobs.filter((job) => job.status === 'running').length;
@@ -211,8 +236,9 @@
     const signature = JSON.stringify([visibleJobs, state.jobFilter]);
     if (signature === state.jobsRender) return;
     state.jobsRender = signature;
+    renderDistribution(visibleJobs);
     els.jobList.replaceChildren();
-    const jobs = visibleJobs.filter((job) => state.jobFilter === 'all' || (state.jobFilter === 'active' ? isActive(job) : job.status === state.jobFilter));
+    const jobs = visibleJobs.filter((job) => state.jobFilter === 'all' || runGroup(job) === state.jobFilter);
     if (!jobs.length) {
       const empty = document.createElement('div'); empty.className = 'task-empty';
       const title = document.createElement('h3'); text(title, visibleJobs.length ? 'No matching records' : 'Ready to begin?');
@@ -681,7 +707,7 @@
     text(els.runResultTitle, waitingPermission ? 'Awaiting tool permission' : cancelled ? 'Stopped' : failed ? 'Execution failed' : data.status === 'success' ? 'Execution complete' : 'Executing');
     text(els.runResultMeta, `${accountByName(data.account)?.label || data.account || 'Automatic routing'} · ${formatDate(data.created_at)}${data.model ? ` · ${data.model}` : ''}`);
     els.runResultStatus.hidden = false; els.runResultStatus.className = `status-chip ${data.status}`; text(els.runResultStatus, waitingPermission ? 'Awaiting permission' : statusLabel(data.status));
-    text(els.runResultBody, waitingPermission ? 'A tool awaits one-time permission. Inspect the full request in the task card below and allow or deny it.' : cancelled ? 'Execution stopped. Input is preserved; edit it before sending again.' : failed ? (data.error?.message || result.error?.message || 'Request failed. Inspect diagnostics.') : String(result.response || (isActive(data) ? 'Waiting for a reply…' : 'Request completed without a response body.')));
+    text(els.runResultBody, waitingPermission ? 'A tool awaits one-time permission. Inspect the full request in Session runs and allow or deny it.' : cancelled ? 'Execution stopped. Input is preserved; edit it before sending again.' : failed ? (data.error?.message || result.error?.message || 'Request failed. Inspect diagnostics.') : String(result.response || (isActive(data) ? 'Waiting for a reply…' : 'Request completed without a response body.')));
     els.runResultBody.classList.toggle('is-error', failed);
     els.runCopy.hidden = !result.response || failed;
     els.runRetry.hidden = isActive(data) || !state.drafts.has(job.id);
@@ -759,6 +785,13 @@
     document.querySelectorAll('dialog').forEach((dialog) => { const title = dialog.querySelector('h2'); if (title) { if (!title.id) title.id = `${dialog.id}-title`; dialog.setAttribute('aria-labelledby', title.id); } });
     document.querySelectorAll('[data-check-agents]').forEach((button) => button.addEventListener('click', checkAgents));
     $('detail-verify').addEventListener('click', () => { if (state.detailAccount) verifyAccount(state.detailAccount); });
+    $('session-chart').addEventListener('click', (event) => {
+      const item = event.target.closest('button[data-state]');
+      if (!item) return;
+      const filter = $('job-filter');
+      filter.value = state.jobFilter === item.dataset.state ? 'all' : item.dataset.state;
+      filter.dispatchEvent(new Event('change'));
+    });
     $('job-filter').addEventListener('change', (event) => { state.jobFilter = event.target.value; renderJobs(); });
     els.runCopy.addEventListener('click', async () => { try { await navigator.clipboard.writeText(els.runResultBody.textContent); toast('Result copied', 'success'); } catch (_) { toast('Copy failed; copy manually.', 'error'); } });
     els.runStop.addEventListener('click', () => { const job = state.jobs.find((item) => item.id === state.selectedJob); if (job) cancelJob(job); });
