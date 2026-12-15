@@ -90,15 +90,15 @@ class ToolRelay:
         catalog = ", ".join(f"{key}={tool['name']}" for key, tool in self.tools.items())
         tools.extend([
             {"name": CATALOG_TOOL, "description":
-             "Discover caller tools without reading local schema files. Available tools: " + catalog +
-             ". Call with names=[] to list names/descriptions, or names=[original tool names] "
-             "to get full input schemas. Then use tool_dispatch; never use native file/shell tools.",
+             "Caller tools: " + catalog +
+             ". names=[] lists descriptions; pass original names for schemas. "
+             "Use tool_dispatch if schema is known. Never use native files or shell.",
              "inputSchema": {"type": "object", "properties": {
                  "names": {"type": "array", "items": {"type": "string", "enum": names}}},
                  "additionalProperties": False}, "_meta": {"antigravity/alwaysLoad": True}},
             {"name": DISPATCH_TOOL, "description":
-             "Call a caller tool by its original name after reading its schema with tool_catalog. "
-             "The caller executes and approves the operation; this relay cannot execute it locally.",
+             "Dispatch by original name. Use tool_catalog only for missing schemas. "
+             "Caller approves and executes; no local execution.",
              "inputSchema": {"type": "object", "properties": {
                  "name": {"type": "string", "enum": names}, "arguments": {"type": "object"}},
                  "required": ["name", "arguments"], "additionalProperties": False},
@@ -118,7 +118,7 @@ class ToolRelay:
             tools = [{"name": tool["name"], "description": tool.get("description", ""),
                       **({"input_schema": tool.get("input_schema", {"type": "object"})} if names else {})}
                      for tool in self.tools.values() if not names or tool["name"] in names]
-            return {"content": [{"type": "text", "text": json.dumps({"tools": tools}, ensure_ascii=False)}]}
+            return {"content": [{"type": "text", "text": json.dumps({"tools": tools}, ensure_ascii=False, separators=(",", ":"))}]}
         if name == DISPATCH_TOOL:
             if set(arguments) != {"name", "arguments"} or not isinstance(arguments["name"], str):
                 raise ValueError("未知工具或非法参数")
@@ -160,7 +160,7 @@ class ToolRelay:
                 definition = {"name": tool["name"], "description": tool.get("description", ""),
                               "input_schema": tool.get("input_schema", {"type": "object"}),
                               "mcp_tool": key, "dispatch_tool": DISPATCH_TOOL}
-                normalized.append({"type": "text", "text": json.dumps(definition, ensure_ascii=False)})
+                normalized.append({"type": "text", "text": json.dumps(definition, ensure_ascii=False, separators=(",", ":"))})
             elif isinstance(block, dict) and block.get("type") == "image" and "source" in block:
                 source = block["source"]
                 if (not isinstance(source, dict) or source.get("type") != "base64"

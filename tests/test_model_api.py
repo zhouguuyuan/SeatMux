@@ -182,6 +182,21 @@ def test_json_model_request_uses_real_acp_and_reports_usage(model_gateway):
     assert not hasattr(app.state, "sessions")
 
 
+def test_chat_freezes_compact_history_once_without_changing_tool_arguments():
+    from seatmux.model_api import parse_chat
+
+    messages = [{"role": "user", "content": "中文  🚀"},
+                {"role": "assistant", "tool_calls": [{"type": "function", "id": "c1",
+                 "function": {"name": "Read", "arguments": '{"path": "a, b: c"}'}}]},
+                {"role": "tool", "tool_call_id": "c1", "content": "line 1\nline 2"}]
+    original = json.dumps({"messages": messages}, ensure_ascii=False)
+    chat = parse_chat({"model": "agy/gemini-test", "messages": messages})
+    messages[0]["content"] = "changed"
+    history = chat.initial()["prompt"].split("\n", 1)[1]
+    assert json.loads(history) == json.loads(original)
+    assert len(history) < len(original)
+
+
 def test_single_tool_yield_has_no_waiting_native_process(model_gateway):
     client, home, log, app = model_gateway
     response = client.post("/v1/chat/completions", json=request("tools", tools=TOOLS, timeout=2))

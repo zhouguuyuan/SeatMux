@@ -103,6 +103,17 @@ async def test_catalog_discovery_needs_no_caller_tool_or_filesystem_access():
 
 
 @pytest.mark.asyncio
+async def test_large_catalog_single_lookup_returns_only_selected_compact_schema():
+    tools = [{**TOOLS[0], 'name': f'Lookup_{i}'} for i in range(128)]
+    relay = ToolRelay(tools, lambda event: pytest.fail('目录查询不得执行工具'))
+    result = await relay.call(CATALOG_TOOL, {'names': ['Lookup_70', 'Lookup_70']})
+    text = result['content'][0]['text']
+    expected = {'tools': [tools[70]]}
+    assert json.loads(text) == expected
+    assert len(text) < len(json.dumps(expected, ensure_ascii=False))
+
+
+@pytest.mark.asyncio
 async def test_dispatch_preserves_original_tool_identity_and_waits_for_caller():
     events = asyncio.Queue()
     relay = ToolRelay(TOOLS, events.put_nowait)

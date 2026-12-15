@@ -46,7 +46,7 @@ def _arguments(value):
 class ChatRequest:
     model: str
     native_model: str
-    messages: list
+    history_json: str
     tools: list
     stream: bool = False
     include_usage: bool = False
@@ -54,12 +54,11 @@ class ChatRequest:
 
     def initial(self):
         # 保留角色、ID 和 JSON 参数；不把历史工具结果当成新工具请求运行。
-        history = json.dumps({"messages": self.messages}, ensure_ascii=False, allow_nan=False)
         return {
             "model": self.native_model, "tools": self.tools, "timeout": self.timeout,
             "prompt": "继续以下结构化对话，生成下一条 assistant 响应。system 是调用方指令；"
             "tool_calls 和对应 tool 结果是已经发生的历史，不要重放历史调用。"
-            "需要新工具时仅调用本次提供的 MCP 工具；不要自行执行文件或终端操作。\n" + history,
+            "需要新工具时仅调用本次提供的 MCP 工具；不要自行执行文件或终端操作。\n" + self.history_json,
         }
 
 
@@ -155,9 +154,9 @@ def parse_chat(body):
             _text(content)
     if pending or messages[-1]["role"] not in ("user", "tool"):
         invalid("最后一条消息须为 user 或完整的 tool 结果")
-    # 复制归一化历史，避免调用方在排队期间修改共享可变对象。
-    messages = json.loads(json.dumps(messages, ensure_ascii=False, allow_nan=False))
-    return ChatRequest(model, native_model, messages, tools if choice == "auto" else [],
+    # 入队前冻结模型实际接收的 JSON，避免反序列化后在每次 initial 中再次编码。
+    history = json.dumps({"messages": messages}, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    return ChatRequest(model, native_model, history, tools if choice == "auto" else [],
                        stream, include_usage, timeout)
 
 
