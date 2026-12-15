@@ -31,15 +31,25 @@ def _text(value):
     return value
 
 
-def _arguments(value):
+try:
+    from seatmux_history_kernel import valid_object as _valid_object
+except ModuleNotFoundError as exc:
+    if exc.name != "seatmux_history_kernel":
+        raise
+    _valid_object = None
+
+
+def _validate_arguments(value):
+    text = _text(value)
+    if _valid_object is not None and _valid_object(text):
+        return
     try:
-        parsed = json.loads(_text(value))
+        parsed = json.loads(text)
         json.dumps(parsed, allow_nan=False)
     except ValueError:
         invalid("历史工具 arguments 必须是合法 JSON 对象")
     if not isinstance(parsed, dict):
         invalid("历史工具 arguments 必须是 JSON 对象")
-    return parsed
 
 
 @dataclass(frozen=True)
@@ -146,7 +156,7 @@ def parse_chat(body):
                 name = function.get("name")
                 if not isinstance(name, str) or not _NAME.fullmatch(name):
                     invalid("无效的历史工具名称")
-                _arguments(function.get("arguments"))
+                _validate_arguments(function.get("arguments"))
                 seen.add(ident)
                 pending.add(ident)
         content = message.get("content")
