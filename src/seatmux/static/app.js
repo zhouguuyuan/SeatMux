@@ -209,7 +209,42 @@
     return ['success', 'error', 'cancelled'].includes(job.status) ? job.status : 'other';
   }
 
+  // Keep a fixed 2 × 8 bank. Empty pads are inert and have no status.
+  function renderPads(runs) {
+    const bank = $('run-pads');
+    const recent = runs.slice().sort((a, b) => b.created_at - a.created_at).slice(0, 16);
+    const symbols = { success: '✓', active: '▶', error: '!', cancelled: '■', other: '·' };
+    const pads = document.createDocumentFragment();
+    const focused = document.activeElement?.dataset.runId;
+    for (let i = 0; i < 16; i++) {
+      const job = recent[i];
+      const pad = document.createElement(job ? 'button' : 'span');
+      const number = String(i + 1).padStart(2, '0');
+      text(pad, number);
+      if (job) {
+        const group = runGroup(job);
+        pad.type = 'button';
+        pad.dataset.runId = job.id;
+        pad.dataset.tone = group;
+        pad.dataset.symbol = symbols[group];
+        pad.title = [number, job.agent, job.account, statusLabel(job.status), formatDate(job.created_at)].filter(Boolean).join(' · ');
+        pad.setAttribute('aria-label', 'Open run ' + pad.title);
+        pad.setAttribute('aria-controls', 'run-result-panel');
+        pad.addEventListener('click', () => {
+          viewJob(job);
+          els.runResultPanel.scrollIntoView({ block: 'nearest' });
+        });
+      } else {
+        pad.setAttribute('aria-hidden', 'true');
+      }
+      pads.append(pad);
+    }
+    bank.replaceChildren(pads);
+    if (focused) Array.from(bank.children).find(pad => pad.dataset.runId === focused)?.focus({ preventScroll: true });
+  }
+
   function renderDistribution(runs) {
+    renderPads(runs);
     const chart = $('session-chart');
     chart.hidden = !runs.length;
     const counts = { success: 0, active: 0, error: 0, cancelled: 0, other: 0 };

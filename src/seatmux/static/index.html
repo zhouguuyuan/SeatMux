@@ -14,8 +14,8 @@
     <div id="sidebar-scrim" class="sidebar-scrim" hidden></div>
     <aside id="sidebar" class="sidebar" aria-label="Main navigation">
       <div class="brand-lockup">
-        <span class="brand-mark"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12V8Q5 5 8 5H24Q27 5 27 8V12M3 15V20Q3 23 6 23H26Q29 23 29 20V15M8 17H24M9 24V28M23 24V28"/></svg></span>
-        <span><strong><span class="sr-only">SeatMux</span><svg class="type-art" viewBox="0 0 83.8 13.2" aria-hidden="true"><g transform="translate(1.6 1.6)" fill="none" stroke="currentColor" stroke-width="1.98" stroke-linejoin="round" stroke-linecap="square"><path transform="translate(0 0)" d="M7.4 2.4C7.4-.9 0-1 0 2.6S7.8 3.6 7.8 7.3C7.8 10.9 0 11 0 7.5"/><path transform="translate(11.6 0)" d="M7 0H0V10H7M0 5H5.5"/><path transform="translate(22.4 0)" d="M0 10 4 0H5L9 10M2 6.5H7"/><path transform="translate(35.2 0)" d="M0 0H8M4 0V10"/><path transform="translate(47 0)" d="M0 10V0H.5L5 6.4 9.5 0H10V10"/><path transform="translate(60.8 0)" d="M0 0V6Q0 10 4 10T8 6V0"/><path transform="translate(72.6 0)" d="M0 0 8 10M8 0 0 10"/></g></svg></strong></span>
+        <span class="brand-mark"><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="currentColor" d="M3 6H45V42H3ZM9 12V36H39V12ZM14 17H20V31H14ZM25 17H34V23H25ZM25 26H34V31H25Z" fill-rule="evenodd"/></svg></span>
+        <span><strong><span class="sr-only">SeatMux</span><svg class="type-art" viewBox="0 -2 209 36" aria-hidden="true"><g fill="currentColor" fill-rule="evenodd"><path transform="translate(0)" d="M4 0H24V6H7V11H20L24 15V28L20 32H0V26H17V21H4L0 17V4Z"/><path transform="translate(27)" d="M0 0H23V6H7V13H20V19H7V26H23V32H0Z"/><path transform="translate(54)" d="M4 0H20L24 4V32H17V22H7V32H0V4ZM7 6V16H17V6Z"/><path transform="translate(81)" d="M0 0H24V6H16V32H8V6H0Z"/><path opacity=".6" d="M107 34l11-36h5l-11 36Z"/><path transform="translate(125)" d="M0 0H8L14 13L20 0H28V32H21V12L16 23H12L7 12V32H0Z"/><path transform="translate(156)" d="M0 0H7V26H17V0H24V28L20 32H4L0 28Z"/><path transform="translate(183)" d="M0 0H8L13 10L18 0H26L17 16L26 32H18L13 22L8 32H0L9 16Z"/></g></svg></strong></span>
         <button id="sidebar-close" class="icon-button sidebar-close" type="button" aria-label="Close navigation">×</button>
       </div>
       <nav class="primary-nav" aria-label="Feature navigation">
@@ -50,7 +50,7 @@
       <section id="view-run" class="view-section" data-view="run">
         <div class="run-workbench">
           <form id="run-form" class="run-form panel">
-            <div class="composer-heading"><h2>New request</h2><kbd>Ctrl / ⌘ + Enter</kbd></div>
+            <div class="composer-heading"><h2><span class="module-number" aria-hidden="true">01</span>New request</h2><kbd>Ctrl / ⌘ + Enter</kbd></div>
             <div class="run-selectors">
               <div class="field"><label for="run-agent">Agent</label><select id="run-agent" required></select></div>
               <div class="field"><label for="run-account">Account</label><select id="run-account" required></select></div>
@@ -95,7 +95,7 @@
 
           <div class="task-stream">
             <div class="subsection-heading">
-              <h3>Session runs <span id="job-total" class="heading-count">0</span></h3>
+              <h3><span class="module-number" aria-hidden="true">03</span>Session runs <span id="job-total" class="heading-count">0</span></h3>
               <select id="job-filter" class="compact-select" aria-label="Filter record status">
                 <option value="all">All</option>
                 <option value="active">Active</option>
@@ -105,6 +105,8 @@
               </select>
             </div>
             <section class="session-chart panel" id="session-chart" aria-label="All session runs by status" hidden>
+              <div class="pad-caption"><span>Recent runs</span><span>Newest first</span></div>
+              <div id="run-pads" class="run-pads" role="group" aria-label="Open recent runs, newest first"></div>
               <div class="run-distribution" aria-hidden="true">
                 <i data-state="success"></i><i data-state="active"></i><i data-state="error"></i><i data-state="cancelled"></i><i data-state="other"></i>
               </div>

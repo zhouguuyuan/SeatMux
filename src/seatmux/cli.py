@@ -350,17 +350,18 @@ def _login(store, account):
                 store.release(lease)
 
 
-_WORDMARK = """▄▀▀▀▀ █▀▀▀▀ ▄▀▀▀▄ ▀▀█▀▀ █▄ ▄█ █   █ █   █
-▀▄▄▄  █▄▄▄  █▄▄▄█   █   █ █ █ █   █  ▀▄▀
-    █ █     █   █   █   █   █ █   █ ▄▀ ▀▄
-▀▀▀▀  ▀▀▀▀▀ ▀   ▀   ▀   ▀   ▀  ▀▀▀  ▀   ▀"""
+_WORDMARK = r"""█████ █████ █████ █████   ▐█▌  █   █ █   █ █   █
+█     █     █   █   █     █▌   ██ ██ █   █  █ █
+█████ ████  █████   █    ▐█    █ █ █ █   █   █
+    █ █     █   █   █    █▌    █   █ █   █  █ █
+█████ █████ █   █   █   ▐█     █   █ █████ █   █"""
 
 
 def _show_wordmark():
     """Decorate interactive help only. Pipes and narrow terminals keep plain help."""
     import shutil
 
-    if not sys.stdout.isatty() or shutil.get_terminal_size().columns < 42:
+    if not sys.stdout.isatty() or shutil.get_terminal_size().columns < 50:
         return
     try:
         _WORDMARK.encode(sys.stdout.encoding or "ascii")
@@ -368,7 +369,7 @@ def _show_wordmark():
         return
     term = os.environ.get("TERM", "")
     if "NO_COLOR" not in os.environ and "256color" in term:
-        print("\033[38;5;79m" + _WORDMARK + "\033[0m\n")
+        print("\033[38;5;190m" + _WORDMARK + "\033[0m\n")
     else:
         print(_WORDMARK + "\n")
 

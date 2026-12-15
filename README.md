@@ -26,7 +26,7 @@ SeatMux gives Linux developers a local workspace for connecting independent offi
 
 ## See the workbench
 
-Choose a status in **Session runs** to filter the records. Select it again to see every retained run. Account checks and quota refreshes are excluded.
+Each numbered pad opens a recent run, newest first. Choose a status in **Session runs** to filter the records. Select it again to see every retained run. Account checks and quota refreshes are excluded.
 
 ![SeatMux workbench with an inline task response](docs/images/ux-workbench-dark.png)
 
@@ -47,10 +47,11 @@ Choose a status in **Session runs** to filter the records. Select it again to se
 Run `seatmux --help` in a wide UTF-8 terminal to see the wordmark. Redirected help stays plain.
 
 ```text
-▄▀▀▀▀ █▀▀▀▀ ▄▀▀▀▄ ▀▀█▀▀ █▄ ▄█ █   █ █   █
-▀▄▄▄  █▄▄▄  █▄▄▄█   █   █ █ █ █   █  ▀▄▀
-    █ █     █   █   █   █   █ █   █ ▄▀ ▀▄
-▀▀▀▀  ▀▀▀▀▀ ▀   ▀   ▀   ▀   ▀  ▀▀▀  ▀   ▀
+█████ █████ █████ █████   ▐█▌  █   █ █   █ █   █
+█     █     █   █   █     █▌   ██ ██ █   █  █ █
+█████ ████  █████   █    ▐█    █ █ █ █   █   █
+    █ █     █   █   █    █▌    █   █ █   █  █ █
+█████ █████ █   █   █   ▐█     █   █ █████ █   █
 ```
 
 </details>
