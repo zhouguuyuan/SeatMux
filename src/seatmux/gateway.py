@@ -67,7 +67,11 @@ def failure(code, message):
 
 async def body(request):
     try:
-        value = await request.json()
+        # Web 边界已完成来源、类型和 2 MiB 限额校验。解析后立即释放共享缓冲。
+        raw = request.state.gateway_body
+        del request.state.gateway_body
+        value = json.loads(raw)
+        del raw
         if not isinstance(value, dict):
             raise ValueError
         # JSON 的 NaN/Infinity 扩展不能进入模型或工具参数。
@@ -192,9 +196,8 @@ def mount_gateway(app, home, jobs, quota_pool):
     async def task(request: Request):
         key = None
         try:
-            value = await body(request)
             try:
-                data = TaskInput.model_validate(value)
+                data = TaskInput.model_validate(await body(request))
             except ValidationError:
                 raise SeatMuxError("invalid_request", "任务需要 prompt/cwd，可选 agent/model/timeout；不接受账号或认证参数", 2) from None
             if not data.prompt.strip():

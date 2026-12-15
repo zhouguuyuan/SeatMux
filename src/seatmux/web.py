@@ -481,17 +481,20 @@ def create_app(home, *, port: int):
                         },
                         status_code=415,
                     )
-                size = 0
-                chunks = []
+                raw = bytearray()
                 async for chunk in request.stream():
-                    size += len(chunk)
-                    if size > 2 * 1024 * 1024:
+                    if len(raw) + len(chunk) > 2 * 1024 * 1024:
                         return JSONResponse(
                             {"error": {"code": "request_too_large", "message": "请求过大"}},
                             status_code=413,
                         )
-                    chunks.append(chunk)
-                request._body = b"".join(chunks)
+                    raw.extend(chunk)
+                if request.url.path.startswith("/v1/"):
+                    # 推理入口只消费一次；不要把原始正文留在外层中间件直到任务结束。
+                    request.state.gateway_body = raw
+                else:
+                    request._body = bytes(raw)
+                del raw
         response = await call_next(request)
         response.headers.update(
             {

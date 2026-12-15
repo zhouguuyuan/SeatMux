@@ -165,7 +165,8 @@ def parse_chat(body):
     if pending or messages[-1]["role"] not in ("user", "tool"):
         invalid("最后一条消息须为 user 或完整的 tool 结果")
     # 入队前冻结模型实际接收的 JSON，避免反序列化后在每次 initial 中再次编码。
-    history = json.dumps({"messages": messages}, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    # 只含已验证的消息和调用外壳；arguments 是原始字符串，不能重写其内部 JSON。
+    history = json.dumps({"messages": messages}, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
     return ChatRequest(model, native_model, history, tools if choice == "auto" else [],
                        stream, include_usage, timeout)
 

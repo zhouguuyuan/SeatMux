@@ -508,3 +508,9 @@ def test_two_interleaved_tool_histories_have_no_affinity(model_gateway):
         response = client.post("/v1/chat/completions", json=body)
         assert response.json()["choices"][0]["message"]["content"] == "done:result:" + ident
     assert len(set(log.read_text().splitlines())) == 4
+
+
+def test_equivalent_message_envelopes_render_the_same_model_prompt():
+    left = model_api.parse_chat(request(messages=[{"role": "user", "content": "😀"}]))
+    right = model_api.parse_chat(request(messages=[{"content": "😀", "role": "user"}]))
+    assert left.initial()["prompt"] == right.initial()["prompt"]
