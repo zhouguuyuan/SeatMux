@@ -23,6 +23,29 @@ def snapshot(account, group="gemini"):
     return QuotaSnapshot(account, group, (QuotaWindow("weekly", 0.8),))
 
 
+def test_account_rows_batch_read_keeps_groups_and_missing_values(quota_store, monkeypatch):
+    store = quota_store
+    for group in ("3p", "gemini"):
+        store.save_quota(snapshot("seat1", group))
+    store.save_quota(snapshot("seat2", "3p"))
+    calls = []
+    monkeypatch.setattr(operations, "isolation_kind", lambda spec, **kw: calls.append(spec.name) or "test")
+    queries = []
+    store.db.set_trace_callback(queries.append)
+    rows = operations.account_rows(store)
+    store.db.set_trace_callback(None)
+    assert len([sql for sql in queries if sql.lstrip().upper().startswith("SELECT")]) == 3
+    assert calls == ["antigravity"]
+    assert [r["name"] for r in rows] == [f"seat{i}" for i in range(6)]
+    assert [q["group"] for q in rows[1]["quotas"]] == ["gemini", "3p"]
+    assert all(q["available"] for q in rows[1]["quotas"])
+    assert rows[2]["quotas"][0]["error"] == "not_measured"
+    assert rows[2]["quotas"][1]["available"]
+    assert all(q["error"] == "not_measured" for q in rows[0]["quotas"])
+    store.invalidate_auth("seat1")
+    assert all(q["error"] == "not_measured" for q in operations.account_rows(store)[1]["quotas"])
+
+
 async def test_refresh_has_bounded_overlap_stable_order_and_progress(quota_store, monkeypatch):
     entered = [asyncio.Event() for _ in range(6)]
     gates = [asyncio.Event() for _ in range(6)]
