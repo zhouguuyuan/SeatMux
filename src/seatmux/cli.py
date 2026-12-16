@@ -369,7 +369,7 @@ def _show_wordmark():
         return
     term = os.environ.get("TERM", "")
     if "NO_COLOR" not in os.environ and "256color" in term:
-        print("\033[38;5;190m" + _WORDMARK + "\033[0m\n")
+        print("\033[38;5;250m" + _WORDMARK + "\033[0m\n")
     else:
         print(_WORDMARK + "\n")
 
