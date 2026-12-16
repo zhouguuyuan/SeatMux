@@ -6,7 +6,7 @@ license = "MIT"
 publish = false
 
 [lib]
-name = "seatmux_history_kernel"
+name = "_seatmux_history_kernel"
 crate-type = ["cdylib"]
 
 [dependencies]

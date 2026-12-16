@@ -22,6 +22,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - name: Install locked dependencies
         run: uv sync --frozen --extra web --python 3.14
+      - run: uv run --no-sync pytest -q tests/test_history_kernel.py
       - name: Lint and syntax checks
         run: |
           uv run --no-sync ruff check src tests

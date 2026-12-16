@@ -8,6 +8,8 @@ import re
 import time
 from dataclasses import dataclass
 
+from _seatmux_history_kernel import validate_object
+
 from seatmux.adapters.registry import get_agent
 from seatmux.models import SeatMuxError
 
@@ -31,24 +33,12 @@ def _text(value):
     return value
 
 
-try:
-    from seatmux_history_kernel import valid_object as _valid_object
-except ModuleNotFoundError as exc:
-    if exc.name != "seatmux_history_kernel":
-        raise
-    _valid_object = None
-
-
 def _validate_arguments(value):
-    text = _text(value)
-    if _valid_object is not None and _valid_object(text):
-        return
     try:
-        parsed = json.loads(text)
-        json.dumps(parsed, allow_nan=False)
-    except ValueError:
+        is_object = validate_object(_text(value))
+    except (ValueError, RecursionError):
         invalid("Historical tool arguments must be a valid JSON object")
-    if not isinstance(parsed, dict):
+    if not is_object:
         invalid("Historical tool arguments must be a JSON object")
 
 

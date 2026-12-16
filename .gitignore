@@ -24,3 +24,6 @@ state/
 .omc/
 .coverage
 htmlcov/
+
+/src/_seatmux_history_kernel.*.so
+/src/_seatmux_history_kernel.*.pyd

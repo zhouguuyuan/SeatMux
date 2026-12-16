@@ -1,16 +1,22 @@
-import pytest
+import json
+
+import _seatmux_history_kernel as kernel
 
 from seatmux import model_api
 from seatmux.models import SeatMuxError
 
 
 def test_arguments_match_python_through_chat(monkeypatch):
-    kernel = pytest.importorskip("seatmux_history_kernel")
-    assert model_api._valid_object is kernel.valid_object
-    assert kernel.valid_object('{"path":"目录","rows":[1,2.5,null,true]}')
+    assert model_api.validate_object is kernel.validate_object
+    assert kernel.validate_object('{"path":"目录","rows":[1,2.5,null,true]}')
+
+    def reference(text):
+        parsed = json.loads(text)
+        json.dumps(parsed, allow_nan=False)
+        return isinstance(parsed, dict)
 
     def outcome(text, validator):
-        monkeypatch.setattr(model_api, "_valid_object", validator)
+        monkeypatch.setattr(model_api, "validate_object", validator)
         call = {"id": "c", "type": "function", "function": {"name": "Read", "arguments": text}}
         history = [{"role": "user", "content": "hi"}, {"role": "assistant", "tool_calls": [call]},
                    {"role": "tool", "tool_call_id": "c", "content": "done"}]
@@ -23,4 +29,4 @@ def test_arguments_match_python_through_chat(monkeypatch):
                  '{"名":true,"名":3}', '{"x":1e309}', '{"x":NaN,"x":1}', '{"x":-Infinity}',
                  '{"x":1.7976931348623159e308}', '{"x":' + "9" * 5000 + '}', '{"x":' + "9" * 350 + '}',
                  '{"x":' + "[" * 150 + "0" + "]" * 150 + "}", '{"x":1} junk'):
-        assert outcome(text, kernel.valid_object) == outcome(text, None)
+        assert outcome(text, kernel.validate_object) == outcome(text, reference)

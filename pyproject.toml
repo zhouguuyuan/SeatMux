@@ -1,14 +1,14 @@
 [build-system]
-requires = ["hatchling>=1.27,<2"]
-build-backend = "hatchling.build"
+requires = ["setuptools>=77", "setuptools-rust>=1.11,<2"]
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "seatmux"
-version = "0.1.0"
+version = "0.1.1"
 description = "Official agent CLI accounts, quota routing, and headless execution"
 readme = "README.md"
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "RUST-LICENSES.txt"]
 requires-python = ">=3.11"
 dependencies = ["agent-client-protocol==1.1.0", "httpx>=0.28,<1"]
 
@@ -29,14 +29,22 @@ seatmux = "seatmux.orchestra_plugin:plugin"
 [dependency-groups]
 dev = ["pytest>=8,<10", "pytest-asyncio>=0.25,<2", "ruff>=0.12,<1", "playwright>=1.55,<2"]
 
-[tool.hatch.build]
-exclude = ["**/__pycache__/**", "**/*.pyc"]
+[[tool.setuptools-rust.ext-modules]]
+target = "_seatmux_history_kernel"
+path = "native/Cargo.toml"
+cargo-manifest-args = ["--locked"]
+debug = false
 
-[tool.hatch.build.targets.wheel]
-packages = ["src/seatmux"]
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["seatmux", "seatmux.*"]
+namespaces = true
 
-[tool.hatch.build.targets.sdist]
-include = ["src/seatmux", "tests", "docs", "scripts", ".github", ".gitignore", "README.md", "CONTRIBUTING.md", "LICENSE", "pyproject.toml", "uv.lock", "seatmux.sh"]
+[tool.setuptools.package-data]
+seatmux = ["static/*.html", "static/*.css", "static/*.js"]
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "native/Cargo.toml" }, { file = "native/Cargo.lock" }, { file = "native/src/*.rs" }]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

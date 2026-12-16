@@ -8,7 +8,12 @@ VENV_PY="$ROOT/.venv/bin/python"
 PROBE='import importlib.util as u, os, sys
 s = u.find_spec("seatmux")
 src = os.path.realpath(sys.argv[1]) + os.sep
-sys.exit(0 if s and s.origin and os.path.realpath(s.origin).startswith(src) else 3)'
+if not s or not s.origin or not os.path.realpath(s.origin).startswith(src):
+    sys.exit(3)
+try:
+    from _seatmux_history_kernel import validate_object
+except ImportError:
+    sys.exit(4)'
 VENV_ERROR=""
 
 check_venv() {
@@ -22,6 +27,8 @@ check_venv() {
     return 0
   elif (( status == 3 )); then
     VENV_ERROR="seatmux is not installed in the virtual environment or still points to another checkout (for example a pre-move path)"
+  elif (( status == 4 )); then
+    VENV_ERROR="required Rust extension missing or incompatible; install stable Rust and Cargo to rebuild SeatMux"
   else
     VENV_ERROR="virtual-environment Python cannot run (exit code $status): $out"
   fi
@@ -34,7 +41,7 @@ sync_project() {
     exit 69
   fi
   local status=0
-  uv sync --project "$ROOT" --frozen --extra web --no-dev --inexact --no-python-downloads >&2 || status=$?
+  uv sync --project "$ROOT" --reinstall-package seatmux --frozen --extra web --no-dev --inexact --no-python-downloads >&2 || status=$?
   if (( status == 0 )); then
     return 0
   fi

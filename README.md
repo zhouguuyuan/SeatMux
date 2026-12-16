@@ -58,6 +58,8 @@ Run `seatmux --help` in a wide UTF-8 terminal to see the wordmark. Redirected he
 
 ## Quick start
 
+**Rust is required for historical tool argument validation.** A compatible wheel includes the [native extension](native/README.md). To build from source, put stable [Rust and Cargo](https://rustup.rs/) and a C linker on `PATH` before installing. There is no separate kernel install or Python fallback.
+
 Requires **Linux, Git, Python 3.11+, and [uv](https://docs.astral.sh/uv/getting-started/installation/)**. Install your chosen official CLI separately. Antigravity profile isolation also requires working **bubblewrap (`bwrap`) and user namespaces**.
 
 ```bash

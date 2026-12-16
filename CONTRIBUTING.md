@@ -4,6 +4,8 @@ SeatMux brings local official CLI accounts, quota observations, and task executi
 
 ## Start developing
 
+Install stable Rust, Cargo and a C linker before syncing the source checkout.
+
 ```bash
 uv sync --frozen --extra web
 .venv/bin/ruff check src tests

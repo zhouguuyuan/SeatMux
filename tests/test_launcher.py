@@ -5,6 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import _seatmux_history_kernel
 import pytest
 
 ROOT = Path(__file__).parents[1]
@@ -34,6 +35,7 @@ def _fake_launcher(tmp_path, name="checkout with spaces"):
     )
     (venv / "bin" / "python").symlink_to(BASE_PYTHON)
     (venv / SITE / "_seatmux.pth").write_text(f"{root / 'src'}\n")
+    shutil.copy2(_seatmux_history_kernel.__file__, venv / SITE)
     entry = venv / "bin" / "seatmux"
     entry.write_text(f"#!{venv / 'bin' / 'python'}\nraise SystemExit('entry script must not be used')\n")
     entry.chmod(0o700)
@@ -154,6 +156,17 @@ def test_relocated_checkout_resyncs_once_then_starts(tmp_path):
     calls = _uv_calls(tmp_path)
     assert len(calls) == 1 and calls[0].startswith("sync ")
     assert "--frozen" in calls[0] and "--no-python-downloads" in calls[0]
+
+
+def test_launcher_does_not_start_with_a_missing_rust_extension(tmp_path):
+    root, fake_bin = _fake_launcher(tmp_path)
+    (root / ".venv" / SITE / Path(_seatmux_history_kernel.__file__).name).unlink()
+    _write_uv(fake_bin)
+    result = _run(root, fake_bin, tmp_path, "status")
+    assert result.returncode == 70
+    assert "required Rust extension" in result.stderr
+    assert "--reinstall-package seatmux" in _uv_calls(tmp_path)[0]
+    assert not (tmp_path / "launch.log").exists()
 
 
 def test_invalid_venv_python_resyncs_and_reports_unrepaired_env(tmp_path):
