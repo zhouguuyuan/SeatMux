@@ -31,22 +31,32 @@ def _text(value):
     return value
 
 
-def _arguments(value):
+try:
+    from seatmux_history_kernel import valid_object as _valid_object
+except ModuleNotFoundError as exc:
+    if exc.name != "seatmux_history_kernel":
+        raise
+    _valid_object = None
+
+
+def _validate_arguments(value):
+    text = _text(value)
+    if _valid_object is not None and _valid_object(text):
+        return
     try:
-        parsed = json.loads(_text(value))
+        parsed = json.loads(text)
         json.dumps(parsed, allow_nan=False)
     except ValueError:
         invalid("Historical tool arguments must be a valid JSON object")
     if not isinstance(parsed, dict):
         invalid("Historical tool arguments must be a JSON object")
-    return parsed
 
 
 @dataclass(frozen=True)
 class ChatRequest:
     model: str
     native_model: str
-    messages: list
+    history_json: str
     tools: list
     stream: bool = False
     include_usage: bool = False
@@ -54,12 +64,11 @@ class ChatRequest:
 
     def initial(self):
         # Keep roles, IDs, and JSON arguments; historical tool results are never run as new tool requests.
-        history = json.dumps({"messages": self.messages}, ensure_ascii=False, allow_nan=False)
         return {
             "model": self.native_model, "tools": self.tools, "timeout": self.timeout,
             "prompt": "Continue the following structured conversation and produce the next assistant response. system is the caller's instruction; "
             "tool_calls and their tool results are history that already happened, so do not replay historical calls. "
-            "When a new tool is needed, call only the MCP tools provided in this request; do not perform file or terminal operations yourself.\n" + history,
+            "When a new tool is needed, call only the MCP tools provided in this request; do not perform file or terminal operations yourself.\n" + self.history_json,
         }
 
 
@@ -147,7 +156,7 @@ def parse_chat(body):
                 name = function.get("name")
                 if not isinstance(name, str) or not _NAME.fullmatch(name):
                     invalid("Invalid historical tool name")
-                _arguments(function.get("arguments"))
+                _validate_arguments(function.get("arguments"))
                 seen.add(ident)
                 pending.add(ident)
         content = message.get("content")
@@ -155,9 +164,9 @@ def parse_chat(body):
             _text(content)
     if pending or messages[-1]["role"] not in ("user", "tool"):
         invalid("The last message must be user or complete tool results")
-    # Copy the normalized history so the caller cannot mutate shared objects while queued.
-    messages = json.loads(json.dumps(messages, ensure_ascii=False, allow_nan=False))
-    return ChatRequest(model, native_model, messages, tools if choice == "auto" else [],
+    # Freeze validated history once; tool argument strings remain byte-for-byte unchanged.
+    history = json.dumps({"messages": messages}, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
+    return ChatRequest(model, native_model, history, tools if choice == "auto" else [],
                        stream, include_usage, timeout)
 
 

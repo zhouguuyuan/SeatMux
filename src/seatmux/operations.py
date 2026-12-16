@@ -83,11 +83,15 @@ def account_rows(store):
     rows = []
     from seatmux.verification import public_verification
 
-    for account in store.accounts():
+    isolation = {}
+    for account, verification, quotas in store.account_snapshots():
         spec = AGENTS.get(account.agent)
+        key = account.agent, account.mode
+        if key not in isolation:
+            isolation[key] = isolation_kind(spec, current=account.mode == "current") if spec else "unsupported"
         snapshots = []
         for group in ("gemini", "3p") if account.agent == "antigravity" else ():
-            q = store.quota(account.name, group) or QuotaSnapshot(
+            q = quotas.get(group) or QuotaSnapshot(
                 account.name, group, observed_at=0.0, ttl=0.0, error="not_measured"
             )
             snapshots.append(dict(asdict(q), available=q.available(), fresh=q.is_fresh()))
@@ -95,13 +99,11 @@ def account_rows(store):
             dict(
                 asdict(account),
                 inflight=inflight.get(account.name, 0),
-                profile_isolation=(
-                    isolation_kind(spec, current=account.mode == "current") if spec else "unsupported"
-                ),
+                profile_isolation=isolation[key],
                 supported=spec is not None,
                 oauth_supported=bool(spec and account.mode == "managed" and not account.allowed_env),
                 identity="unverified",
-                verification=public_verification(store.verification(account.name)),
+                verification=public_verification(verification),
                 quotas=snapshots,
             )
         )

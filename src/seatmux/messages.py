@@ -44,9 +44,10 @@ class ToolRelay:
                 or not isinstance(tool.get("description", ""), str)
                 or not isinstance(tool.get("input_schema", {}), dict) for tool in tools)):
             raise ValueError("Tool catalog must be a list; names must be nonempty strings, descriptions must be strings, and input_schema must be an object")
-        if len({tool["name"] for tool in tools}) != len(tools):
+        self._positions = {tool["name"]: i for i, tool in enumerate(tools)}
+        if len(self._positions) != len(tools):
             raise ValueError("Tool names must be unique")
-        self.tools = {f"t{i}": tool for i, tool in enumerate(tools)}
+        self.tools = {f"t{i}": tool.copy() for i, tool in enumerate(tools)}
         self.emit = emit
         self.pending = {}
         self.token = secrets.token_urlsafe(32)
@@ -86,19 +87,19 @@ class ToolRelay:
                  for key, value in self.tools.items()]
         if not tools:
             return tools
-        names = [tool["name"] for tool in self.tools.values()]
+        names = list(self._positions)
         catalog = ", ".join(f"{key}={tool['name']}" for key, tool in self.tools.items())
         tools.extend([
             {"name": CATALOG_TOOL, "description":
-             "Discover caller tools without reading local schema files. Available tools: " + catalog +
-             ". Call with names=[] to list names/descriptions, or names=[original tool names] "
-             "to get full input schemas. Then use tool_dispatch; never use native file/shell tools.",
+             "Caller tools: " + catalog +
+             ". names=[] lists descriptions; pass original names for schemas. "
+             "Use tool_dispatch if schema is known. Never use native files or shell.",
              "inputSchema": {"type": "object", "properties": {
                  "names": {"type": "array", "items": {"type": "string", "enum": names}}},
                  "additionalProperties": False}, "_meta": {"antigravity/alwaysLoad": True}},
             {"name": DISPATCH_TOOL, "description":
-             "Call a caller tool by its original name after reading its schema with tool_catalog. "
-             "The caller executes and approves the operation; this relay cannot execute it locally.",
+             "Dispatch by original name. Use tool_catalog only for missing schemas. "
+             "Caller approves and executes; no local execution.",
              "inputSchema": {"type": "object", "properties": {
                  "name": {"type": "string", "enum": names}, "arguments": {"type": "object"}},
                  "required": ["name", "arguments"], "additionalProperties": False},
@@ -111,19 +112,21 @@ class ToolRelay:
             raise ValueError("Unknown tool or invalid arguments")
         if name == CATALOG_TOOL:
             names = arguments.get("names", [])
-            known = {tool["name"] for tool in self.tools.values()}
             if (set(arguments) - {"names"} or not isinstance(names, list)
-                    or any(not isinstance(value, str) or value not in known for value in names)):
+                    or any(not isinstance(value, str) or value not in self._positions for value in names)):
                 raise ValueError("Unknown tool or invalid arguments")
+            # Preserve declaration order while deduplicating; a single lookup avoids scanning the catalog.
+            selected = (self.tools[f"t{i}"] for i in sorted({self._positions[n] for n in names})) if names else self.tools.values()
             tools = [{"name": tool["name"], "description": tool.get("description", ""),
                       **({"input_schema": tool.get("input_schema", {"type": "object"})} if names else {})}
-                     for tool in self.tools.values() if not names or tool["name"] in names]
-            return {"content": [{"type": "text", "text": json.dumps({"tools": tools}, ensure_ascii=False)}]}
+                     for tool in selected]
+            return {"content": [{"type": "text", "text": json.dumps({"tools": tools}, ensure_ascii=False, separators=(",", ":"))}]}
         if name == DISPATCH_TOOL:
             if set(arguments) != {"name", "arguments"} or not isinstance(arguments["name"], str):
                 raise ValueError("Unknown tool or invalid arguments")
-            name = next((key for key, tool in self.tools.items()
-                         if tool["name"] == arguments["name"]), None)
+            if arguments["name"] not in self._positions:
+                raise ValueError("Unknown tool or invalid arguments")
+            name = f"t{self._positions[arguments['name']]}"
             arguments = arguments["arguments"]
         if name not in self.tools or not isinstance(arguments, dict):
             raise ValueError("Unknown tool or invalid arguments")
@@ -152,15 +155,14 @@ class ToolRelay:
             if isinstance(block, dict) and block.get("type") == "tool_reference":
                 # Anthropic expands references automatically; MCP does not. Resolve schemas only from the catalog declared at startup.
                 name = block.get("tool_name")
-                match = next(((key, tool) for key, tool in self.tools.items()
-                              if isinstance(name, str) and tool["name"] == name), None)
-                if match is None:
+                if not isinstance(name, str) or name not in self._positions:
                     raise ValueError("Tool reference was not declared in this request or lacks a valid tool_name")
-                key, tool = match
+                key = f"t{self._positions[name]}"
+                tool = self.tools[key]
                 definition = {"name": tool["name"], "description": tool.get("description", ""),
                               "input_schema": tool.get("input_schema", {"type": "object"}),
                               "mcp_tool": key, "dispatch_tool": DISPATCH_TOOL}
-                normalized.append({"type": "text", "text": json.dumps(definition, ensure_ascii=False)})
+                normalized.append({"type": "text", "text": json.dumps(definition, ensure_ascii=False, separators=(",", ":"))})
             elif isinstance(block, dict) and block.get("type") == "image" and "source" in block:
                 source = block["source"]
                 if (not isinstance(source, dict) or source.get("type") != "base64"

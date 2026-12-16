@@ -67,7 +67,11 @@ def failure(code, message):
 
 async def body(request):
     try:
-        value = await request.json()
+        # The web layer checked origin, type and the 2 MiB cap. Release the buffer after parsing.
+        raw = request.state.gateway_body
+        del request.state.gateway_body
+        value = json.loads(raw)
+        del raw
         if not isinstance(value, dict):
             raise ValueError
         # JSON NaN/Infinity extensions must not reach model or tool arguments.
@@ -192,9 +196,8 @@ def mount_gateway(app, home, jobs, quota_pool):
     async def task(request: Request):
         key = None
         try:
-            value = await body(request)
             try:
-                data = TaskInput.model_validate(value)
+                data = TaskInput.model_validate(await body(request))
             except ValidationError:
                 raise SeatMuxError("invalid_request", "A task requires prompt/cwd, with optional agent/model/timeout; account or authentication parameters are not accepted", 2) from None
             if not data.prompt.strip():

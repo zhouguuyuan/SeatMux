@@ -1,0 +1,17 @@
+[package]
+name = "seatmux-history-kernel"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "seatmux_history_kernel"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.29.3", features = ["abi3-py311"] }
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+
+[profile.release]
+strip = true

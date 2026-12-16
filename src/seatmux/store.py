@@ -10,6 +10,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import asdict, replace
+from itertools import chain, groupby
 from pathlib import Path
 
 from seatmux.models import (
@@ -300,11 +301,28 @@ class Store:
         row = self.db.execute(
             "SELECT data FROM quotas WHERE account=? AND group_name=?", (name, group)
         ).fetchone()
-        if not row:
-            return None
-        data = json.loads(row["data"])
+        return self._decode_quota(row["data"]) if row else None
+
+    @staticmethod
+    def _decode_quota(raw: str) -> QuotaSnapshot:
+        data = json.loads(raw)
         data["windows"] = tuple(QuotaWindow(**w) for w in data["windows"])
         return QuotaSnapshot(**data)
+
+    def account_snapshots(self):
+        """Read accounts, verification and quotas in one query instead of one round trip per account."""
+        rows = self.db.execute("""
+            SELECT a.*, v.data AS verification, q.group_name, q.data AS quota
+            FROM accounts a LEFT JOIN verifications v ON v.account = a.name
+            LEFT JOIN quotas q ON q.account = a.name
+            ORDER BY a.name
+        """)
+        for _, group in groupby(rows, key=lambda row: row["name"]):
+            first = next(group)
+            verification = json.loads(first["verification"]) if first["verification"] else None
+            quotas = {row["group_name"]: self._decode_quota(row["quota"])
+                      for row in chain((first,), group) if row["quota"] is not None}
+            yield self._account(first), verification, quotas
 
     def _reap(self, db):
         for row in db.execute("SELECT id,pid,identity FROM leases").fetchall():

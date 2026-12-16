@@ -103,6 +103,28 @@ async def test_catalog_discovery_needs_no_caller_tool_or_filesystem_access():
 
 
 @pytest.mark.asyncio
+async def test_large_catalog_single_lookup_returns_only_selected_compact_schema():
+    tools = [{**TOOLS[0], 'name': f'Lookup_{i}'} for i in range(128)]
+    relay = ToolRelay(tools, lambda event: pytest.fail('目录查询不得执行工具'))
+    result = await relay.call(CATALOG_TOOL, {'names': ['Lookup_70', 'Lookup_70']})
+    text = result['content'][0]['text']
+    expected = {'tools': [tools[70]]}
+    assert json.loads(text) == expected
+    assert len(text) < len(json.dumps(expected, ensure_ascii=False))
+
+
+@pytest.mark.asyncio
+async def test_catalog_selection_keeps_declaration_order_and_original_names():
+    tools = copy.deepcopy(TOOLS)
+    relay = ToolRelay(tools, lambda event: pytest.fail("查询不得执行工具"))
+    tools[0]["name"] = "renamed"
+    result = await relay.call(CATALOG_TOOL, {"names": ["Bash", "Read", "Bash"]})
+    assert json.loads(result["content"][0]["text"])["tools"] == TOOLS
+    with pytest.raises(ValueError, match="Unknown tool or invalid arguments"):
+        await relay.call(DISPATCH_TOOL, {"name": "renamed", "arguments": {}})
+
+
+@pytest.mark.asyncio
 async def test_dispatch_preserves_original_tool_identity_and_waits_for_caller():
     events = asyncio.Queue()
     relay = ToolRelay(TOOLS, events.put_nowait)

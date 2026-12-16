@@ -481,17 +481,20 @@ def create_app(home, *, port: int):
                         },
                         status_code=415,
                     )
-                size = 0
-                chunks = []
+                raw = bytearray()
                 async for chunk in request.stream():
-                    size += len(chunk)
-                    if size > 2 * 1024 * 1024:
+                    if len(raw) + len(chunk) > 2 * 1024 * 1024:
                         return JSONResponse(
                             {"error": {"code": "request_too_large", "message": "Request is too large"}},
                             status_code=413,
                         )
-                    chunks.append(chunk)
-                request._body = b"".join(chunks)
+                    raw.extend(chunk)
+                if request.url.path.startswith("/v1/"):
+                    # Inference consumes the body once. Do not retain it in middleware while the job runs.
+                    request.state.gateway_body = raw
+                else:
+                    request._body = bytes(raw)
+                del raw
         response = await call_next(request)
         response.headers.update(
             {
